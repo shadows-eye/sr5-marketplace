@@ -9,6 +9,7 @@ const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) {
     static REFRESH_DEBOUNCE_MS = 60;
+    static COLLAPSE_DELAY_MS = 280;
 
     constructor(options = {}) {
         super(options);
@@ -28,6 +29,13 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this._refreshTimer = null;
         this._refreshForce = false;
         this._lastRenderedStateKey = null;
+        this._lastRenderedSnapshot = null;
+        this._isExpanded = false;
+        this._isHovered = false;
+        this._isFocused = false;
+        this._collapseTimer = null;
+        this._resultsVisible = false;
+        this._preservedSearchState = null;
         this._onWindowResize = () => this.schedulePositionUpdate();
     }
 
@@ -187,15 +195,21 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         };
     }
 
-    _serializeVisibleState(snapshot) {
-        return JSON.stringify({
+    _getStructuralState(snapshot) {
+        return {
             shopActorUuid: snapshot.shopActorUuid,
-            itemCount: snapshot.itemCount,
-            pendingCount: snapshot.pendingCount,
             isGM: snapshot.isGM,
             showItemBuilder: snapshot.showItemBuilder,
             customButtons: snapshot.customButtons,
             positionClass: snapshot.positionClass
+        };
+    }
+
+    _serializeVisibleState(snapshot) {
+        return JSON.stringify({
+            ...this._getStructuralState(snapshot),
+            itemCount: snapshot.itemCount,
+            pendingCount: snapshot.pendingCount
         });
     }
 
@@ -216,6 +230,127 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         }, delayMs);
     }
 
+    _shouldStayExpanded() {
+        return Boolean(
+            this._isHovered
+            || this._isFocused
+            || this.searchQuery.length > 0
+            || this._resultsVisible
+        );
+    }
+
+    _cancelCollapseTimer() {
+        if (this._collapseTimer) {
+            clearTimeout(this._collapseTimer);
+            this._collapseTimer = null;
+        }
+    }
+
+    _setExpanded(expanded) {
+        const next = Boolean(expanded);
+        this._isExpanded = next;
+        const container = this.element?.querySelector(".marketshouter-container");
+        if (container && container.classList.contains("is-expanded") !== next) {
+            container.classList.toggle("is-expanded", next);
+        }
+    }
+
+    _scheduleCollapse(delayMs = MarketShouterApp.COLLAPSE_DELAY_MS) {
+        if (this._shouldStayExpanded()) return;
+        this._cancelCollapseTimer();
+        this._collapseTimer = setTimeout(() => {
+            this._collapseTimer = null;
+            if (!this._shouldStayExpanded()) {
+                this._setExpanded(false);
+            }
+        }, delayMs);
+    }
+
+    _expand() {
+        this._cancelCollapseTimer();
+        this._setExpanded(true);
+    }
+
+    _setResultsVisible(resultsPanel, visible) {
+        const next = Boolean(visible);
+        resultsPanel?.classList?.toggle("is-hidden", !next);
+        this._resultsVisible = next;
+    }
+
+    _onPointerEnter() {
+        this._isHovered = true;
+        this._expand();
+    }
+
+    _onPointerLeave() {
+        this._isHovered = false;
+        this._scheduleCollapse();
+    }
+
+    _onFocusIn() {
+        this._isFocused = true;
+        this._expand();
+    }
+
+    _onFocusOut(event, container) {
+        if (event?.relatedTarget && container?.contains(event.relatedTarget)) {
+            return;
+        }
+        this._isFocused = false;
+        this._scheduleCollapse();
+    }
+
+    _canPatchBadgesInPlace(prev, next) {
+        if (!prev || !next || !this.rendered || !this.element) return false;
+        return JSON.stringify(this._getStructuralState(prev)) === JSON.stringify(this._getStructuralState(next));
+    }
+
+    _syncButtonBadge(button, count, extraClass = "") {
+        if (!button) return;
+        let badge = button.querySelector(".marketshouter-badge");
+        if (count > 0) {
+            if (!badge) {
+                badge = document.createElement("span");
+                badge.className = extraClass ? `marketshouter-badge ${extraClass}` : "marketshouter-badge";
+                button.appendChild(badge);
+            }
+            badge.textContent = String(count);
+        } else if (badge) {
+            badge.remove();
+        }
+    }
+
+    _patchBadgesInPlace(snapshot) {
+        const basketBtn = this.element?.querySelector(".marketshouter-basket-btn");
+        this._syncButtonBadge(basketBtn, snapshot.itemCount);
+        if (snapshot.isGM) {
+            const megaBtn = this.element?.querySelector(".marketshouter-megaphone-btn");
+            this._syncButtonBadge(megaBtn, snapshot.pendingCount, "megaphone-badge");
+        }
+        this._lastRenderedSnapshot = snapshot;
+        this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
+    }
+
+    _captureSearchState() {
+        if (!this.element) return null;
+        const searchInput = this.element.querySelector(".marketshouter-search");
+        if (!searchInput) return null;
+        return {
+            value: searchInput.value ?? "",
+            selectionStart: searchInput.selectionStart ?? null,
+            selectionEnd: searchInput.selectionEnd ?? null,
+            focused: document.activeElement === searchInput,
+            resultsVisible: this._resultsVisible,
+            expanded: this._isExpanded
+        };
+    }
+
+    /** @override */
+    _preRender(context, options) {
+        if (super._preRender) super._preRender(context, options);
+        this._preservedSearchState = this._captureSearchState();
+    }
+
     _flushRefresh() {
         this._refreshTimer = null;
         const force = this._refreshForce;
@@ -227,11 +362,19 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         if (!force && stateKey === this._lastRenderedStateKey) {
             return;
         }
+        if (!force && this._canPatchBadgesInPlace(this._lastRenderedSnapshot, snapshot)) {
+            this._patchBadgesInPlace(snapshot);
+            return;
+        }
         this.render({ force });
     }
 
     /** @override */
     async _prepareContext(options) {
+        if (!this._preservedSearchState && this.element) {
+            this._preservedSearchState = this._captureSearchState();
+        }
+
         const snapshot = this._computeVisibleState();
         const {
             itemCount,
@@ -266,11 +409,14 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             this.searchableItems = null;
         }
 
+        this._lastRenderedSnapshot = snapshot;
         this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
 
         const initialPositionStyle = this._buildInitialContainerStyle(
             this._computePositionStyles(positionClass)
         );
+        const searchValue = this._preservedSearchState?.value ?? this.searchQuery;
+        const isExpanded = Boolean(this._preservedSearchState?.expanded || this._shouldStayExpanded());
 
         return {
             itemCount,
@@ -281,7 +427,9 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             showItemBuilder,
             customButtons,
             positionClass,
-            initialPositionStyle
+            initialPositionStyle,
+            isExpanded,
+            searchQuery: searchValue
         };
     }
 
@@ -308,6 +456,17 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
         const position = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
         this._setupPositionObservers(position);
+
+        // Re-sync hover state against the newly mounted container so a full render cannot strand _isHovered = true
+        if (this._isHovered) {
+            this._isHovered = typeof container.matches === "function" ? container.matches(":hover") : false;
+        }
+
+        // Expand/collapse hysteresis handlers
+        container.addEventListener("pointerenter", () => this._onPointerEnter());
+        container.addEventListener("pointerleave", () => this._onPointerLeave());
+        container.addEventListener("focusin", () => this._onFocusIn());
+        container.addEventListener("focusout", (event) => this._onFocusOut(event, container));
 
         // Add action button listeners
         const buttons = this.element.querySelectorAll(".marketshouter-icon-btn");
@@ -336,11 +495,17 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         searchInput.addEventListener("input", (event) => {
             this.searchQuery = event.target.value.trim().toLowerCase();
             this._handleSearch(resultsPanel, resultsList, resultsCountSpan, clearBtn);
+            if (this.searchQuery.length > 0) {
+                this._expand();
+            } else {
+                this._scheduleCollapse();
+            }
         });
 
         searchInput.addEventListener("focus", () => {
+            this._onFocusIn();
             if (this.searchQuery.length >= 2) {
-                resultsPanel.classList.remove("is-hidden");
+                this._setResultsVisible(resultsPanel, true);
             }
         });
 
@@ -355,13 +520,46 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         // Global Outside click listener to dismiss search dropdown
         const outsideClickListener = (event) => {
             if (!this.element.contains(event.target)) {
-                resultsPanel.classList.add("is-hidden");
+                this._setResultsVisible(resultsPanel, false);
+                if (!this._shouldStayExpanded()) {
+                    this._scheduleCollapse(0);
+                }
             }
         };
 
         document.removeEventListener("click", this._globalClickListener);
         this._globalClickListener = outsideClickListener;
         document.addEventListener("click", this._globalClickListener);
+
+        // Restore preserved search input, focus, selection, and results across structural re-renders
+        const preserved = this._preservedSearchState;
+        this._preservedSearchState = null;
+        if (preserved) {
+            searchInput.value = preserved.value;
+            this.searchQuery = preserved.value.trim().toLowerCase();
+            if (this.searchQuery.length > 0) {
+                clearBtn.classList.remove("is-hidden");
+            }
+            if (preserved.expanded || this._shouldStayExpanded()) {
+                this._setExpanded(true);
+            }
+            if (preserved.resultsVisible && this.searchQuery.length >= 2) {
+                this._handleSearch(resultsPanel, resultsList, resultsCountSpan, clearBtn);
+            }
+            if (preserved.focused) {
+                this._isFocused = true;
+                searchInput.focus({ preventScroll: true });
+                if (preserved.selectionStart !== null && preserved.selectionEnd !== null) {
+                    try {
+                        searchInput.setSelectionRange(preserved.selectionStart, preserved.selectionEnd);
+                    } catch {
+                        // Ignore inputs that do not support selection ranges
+                    }
+                }
+            }
+        } else if (this._shouldStayExpanded()) {
+            this._setExpanded(true);
+        }
     }
 
     /**
@@ -379,7 +577,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
         // Must have at least 2 characters to trigger search
         if (this.searchQuery.length < 2) {
-            resultsPanel.classList.add("is-hidden");
+            this._setResultsVisible(resultsPanel, false);
             resultsList.innerHTML = "";
             return;
         }
@@ -445,7 +643,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             });
         }
 
-        resultsPanel.classList.remove("is-hidden");
+        this._setResultsVisible(resultsPanel, true);
     }
 
     /**
@@ -456,9 +654,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         if (!item) return;
 
         // Dismiss dropdown
-        if (resultsPanel) {
-            resultsPanel.classList.add("is-hidden");
-        }
+        this._setResultsVisible(resultsPanel, false);
 
         // Clean search input
         const searchInput = this.element.querySelector(".marketshouter-search");
@@ -813,6 +1009,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
     /** @override */
     async close(options = {}) {
+        this._cancelCollapseTimer();
         if (this._refreshTimer) {
             clearTimeout(this._refreshTimer);
             this._refreshTimer = null;
