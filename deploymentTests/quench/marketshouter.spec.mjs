@@ -30,7 +30,10 @@ export function registerMarketShouterBatch(quench) {
                 if (shouter?.element) {
                     const container = shouter.element.querySelector(".marketshouter-container");
                     const input = shouter.element.querySelector(".marketshouter-search");
-                    if (input) input.value = "";
+                    if (input) {
+                        input.value = "";
+                        input.blur?.();
+                    }
                     shouter.searchQuery = "";
                     shouter._resultsVisible = false;
                     shouter._isHovered = false;
@@ -59,8 +62,9 @@ export function registerMarketShouterBatch(quench) {
 
                     const count = shouter.basketService.getBasketItemCount();
                     assert.isNumber(count);
+                    await shouter.basketService.getBasket(null, { readOnly: true });
                     await shouter._prepareContext({});
-                    assert.equal(setFlagCalls.length, 0, "MarketShouter must never write user flags during render/context prep");
+                    assert.equal(setFlagCalls.length, 0, "MarketShouter must never write user flags during render/context prep or readOnly getBasket");
                 });
 
                 it("skips full re-renders on unchanged state when scheduleRefresh is burst-called", async () => {
@@ -82,6 +86,63 @@ export function registerMarketShouterBatch(quench) {
                         shouter.render = origRender;
                     }
                 });
+
+                it("filters irrelevant token, user, and region hook updates", () => {
+                    assert.isOk(shouter, "MarketShouter instance should exist");
+                    const MarketShouterCls = shouter.constructor;
+
+                    assert.isTrue(
+                        MarketShouterCls.shouldRefreshForUserUpdate(game.user, { flags: { "sr5-marketplace": { basket: {} } } }),
+                        "Basket set flag update for current user should trigger refresh"
+                    );
+                    assert.isTrue(
+                        MarketShouterCls.shouldRefreshForUserUpdate(game.user, { flags: { "sr5-marketplace": { "-=basket": null } } }),
+                        "Basket unset flag update (-=basket) should trigger refresh"
+                    );
+                    assert.isFalse(
+                        MarketShouterCls.shouldRefreshForUserUpdate(game.user, { flags: { "sr5-marketplace": { otherFlag: 1 } } }),
+                        "Unrelated user flag updates must be ignored"
+                    );
+
+                    assert.isFalse(
+                        MarketShouterCls.shouldRefreshForTokenUpdate({ id: "__quench_token" }, { name: "Renamed" }),
+                        "Non-positional token updates must be ignored"
+                    );
+                    assert.isTrue(
+                        MarketShouterCls.shouldRefreshForTokenLifecycle({ actor: { type: "sr5-marketplace.shop" } }),
+                        "Shop token lifecycle events should trigger refresh"
+                    );
+                    assert.isFalse(
+                        MarketShouterCls.shouldRefreshForTokenLifecycle({ id: "__nonexistent__", actor: { type: "character" } }),
+                        "Unrelated uncontrolled token lifecycle events must be ignored"
+                    );
+
+                    assert.isFalse(
+                        MarketShouterCls.shouldRefreshForRegionLifecycle({ flags: {} }),
+                        "Non-shop region lifecycle events must be ignored"
+                    );
+
+                    const prevShopUuid = shouter.currentShopActorUuid;
+                    const testShopUuid = prevShopUuid || "Actor.__quenchTestShop";
+                    shouter.currentShopActorUuid = testShopUuid;
+                    try {
+                        const shopRegion = { flags: { "sr5-marketplace": { shopActorUuid: testShopUuid } } };
+                        assert.isTrue(
+                            MarketShouterCls.shouldRefreshForRegionLifecycle(shopRegion),
+                            "Matching shop region lifecycle event should trigger refresh"
+                        );
+                        assert.isFalse(
+                            MarketShouterCls.shouldRefreshForRegionUpdate(shopRegion, { visibility: 1 }),
+                            "Visibility-only shop region updates must be ignored"
+                        );
+                        assert.isTrue(
+                            MarketShouterCls.shouldRefreshForRegionUpdate(shopRegion, { shapes: [] }),
+                            "Geometry updates on matching shop regions should trigger refresh"
+                        );
+                    } finally {
+                        shouter.currentShopActorUuid = prevShopUuid;
+                    }
+                });
             });
 
             describe("MarketShouter Idempotent Positioning", () => {
@@ -92,6 +153,29 @@ export function registerMarketShouterBatch(quench) {
                     const thirdCallMutated = shouter.updatePosition();
                     assert.isFalse(secondCallMutated, "Second updatePosition() with unchanged layout must not mutate DOM");
                     assert.isFalse(thirdCallMutated, "Third updatePosition() with unchanged layout must not mutate DOM");
+                });
+
+                it("coordinates tracked window class changes without positioning feedback loops", async () => {
+                    assert.isOk(shouter?.rendered, "MarketShouter should be rendered");
+                    const fakeWin = document.createElement("div");
+                    fakeWin.id = "__quench_fake_mp_win";
+                    fakeWin.className = "sr5-marketplace";
+                    document.body.appendChild(fakeWin);
+
+                    try {
+                        shouter.observeWindowElement("__quench_fake_mp_win", fakeWin);
+                        fakeWin.classList.add("minimized");
+                        await wait(40);
+                        shouter.updatePosition();
+                        assert.isFalse(shouter.updatePosition(), "Positioning must remain idempotent after window class change");
+                        fakeWin.classList.remove("minimized");
+                        await wait(40);
+                        shouter.updatePosition();
+                        assert.isFalse(shouter.updatePosition(), "Positioning must remain idempotent after restoring window class");
+                    } finally {
+                        shouter.unobserveWindowElement("__quench_fake_mp_win");
+                        fakeWin.remove();
+                    }
                 });
             });
 
@@ -137,10 +221,26 @@ export function registerMarketShouterBatch(quench) {
                     // Clearing query, blurring, and leaving collapses cleanly once COLLAPSE_DELAY_MS elapses
                     searchInput.value = "";
                     searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+                    searchInput.blur();
                     container.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
                     container.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
                     await wait(shouter.constructor.COLLAPSE_DELAY_MS + 60);
                     assert.isFalse(container.classList.contains("is-expanded"), "Bar should collapse cleanly after pointer and focus leave");
+                });
+
+                it("does not strand hover-only expanded state open across a structural re-render", async () => {
+                    assert.isOk(shouter?.rendered, "MarketShouter should be rendered");
+                    shouter._isHovered = true;
+                    shouter._isFocused = false;
+                    shouter.searchQuery = "";
+                    shouter._resultsVisible = false;
+                    shouter._setExpanded(true);
+
+                    await shouter.render({ force: true });
+                    await wait(shouter.constructor.COLLAPSE_DELAY_MS + 60);
+
+                    const container = shouter.element.querySelector(".marketshouter-container");
+                    assert.isFalse(container?.classList.contains("is-expanded"), "Hover-only expanded bar must collapse after structural re-render when pointer is no longer hovering");
                 });
             });
         },

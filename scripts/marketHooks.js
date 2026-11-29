@@ -1028,7 +1028,7 @@ Hooks.on("ready", async () => {
 Hooks.on("updateUser", (user, changes) => {
 
     // Refresh the MarketShouter badge when user baskets or approval requests update
-    if (foundry.utils.hasProperty(changes, "flags.sr5-marketplace.basket")) {
+    if (MarketShouterApp.hasBasketFlagChange(changes)) {
         if (MarketShouterApp.shouldRefreshForUserUpdate(user, changes)) {
             const shouter = foundry.applications.instances.get("marketshouter");
             shouter?.scheduleRefresh();
@@ -1125,6 +1125,25 @@ for (const tokenHook of ["createToken", "deleteToken"]) {
         }
     });
 }
+
+/**
+ * Reactively refresh the MarketShouter widget when shop-linked scene regions are created, moved/resized, or deleted.
+ */
+for (const regionHook of ["createRegion", "deleteRegion"]) {
+    Hooks.on(regionHook, (regionDoc) => {
+        if (MarketShouterApp.shouldRefreshForRegionLifecycle(regionDoc)) {
+            const shouter = foundry.applications.instances.get("marketshouter");
+            shouter?.scheduleRefresh();
+        }
+    });
+}
+
+Hooks.on("updateRegion", (regionDoc, changes) => {
+    if (MarketShouterApp.shouldRefreshForRegionUpdate(regionDoc, changes)) {
+        const shouter = foundry.applications.instances.get("marketshouter");
+        shouter?.scheduleRefresh();
+    }
+});
 
 /**
  * Reactively refresh the MarketShouter widget when the sidebar is collapsed or expanded.

@@ -36,6 +36,8 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this._collapseTimer = null;
         this._resultsVisible = false;
         this._preservedSearchState = null;
+        this._preparingContext = false;
+        this._needsPostRenderRefresh = false;
         this._onWindowResize = () => this.schedulePositionUpdate();
     }
 
@@ -132,14 +134,58 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
     }
 
     /**
+     * Checks whether user update changes include setting or unsetting the Marketplace basket flag.
+     * @param {object} changes
+     * @returns {boolean}
+     */
+    static hasBasketFlagChange(changes) {
+        if (!changes) return false;
+        return (
+            foundry.utils.hasProperty(changes, "flags.sr5-marketplace.basket")
+            || foundry.utils.hasProperty(changes, "flags.sr5-marketplace.-=basket")
+        );
+    }
+
+    /**
      * Filters `updateUser` hook events to basket flag updates relevant to the current client.
      * @param {object} user
      * @param {object} changes
      * @returns {boolean}
      */
     static shouldRefreshForUserUpdate(user, changes) {
-        if (!foundry.utils.hasProperty(changes, "flags.sr5-marketplace.basket")) return false;
+        if (!MarketShouterApp.hasBasketFlagChange(changes)) return false;
         return Boolean(game.user?.isGM || user?.id === game.user?.id);
+    }
+
+    /**
+     * Filters `createRegion` / `deleteRegion` hook events to shop-linked regions
+     * when this client controls a token or is currently displaying that shop.
+     * @param {object} regionDoc
+     * @returns {boolean}
+     */
+    static shouldRefreshForRegionLifecycle(regionDoc) {
+        const shopActorUuid = regionDoc?.flags?.["sr5-marketplace"]?.shopActorUuid;
+        if (!shopActorUuid) return false;
+        if (canvas?.tokens?.controlled?.length) return true;
+        const shouter = foundry.applications?.instances?.get("marketshouter");
+        return Boolean(shouter?.currentShopActorUuid && shouter.currentShopActorUuid === shopActorUuid);
+    }
+
+    /**
+     * Filters `updateRegion` hook events to geometry/flag changes on shop-linked regions
+     * (ignoring visibility-only updates triggered by other players' tokens).
+     * @param {object} regionDoc
+     * @param {object} changes
+     * @returns {boolean}
+     */
+    static shouldRefreshForRegionUpdate(regionDoc, changes) {
+        if (!MarketShouterApp.shouldRefreshForRegionLifecycle(regionDoc)) return false;
+        if (!changes) return false;
+        return (
+            "shapes" in changes
+            || "elevation" in changes
+            || foundry.utils.hasProperty(changes, "flags.sr5-marketplace")
+        );
     }
 
     _computeShowItemBuilder(isGM) {
@@ -220,7 +266,12 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
      * @param {number} [options.delayMs=MarketShouterApp.REFRESH_DEBOUNCE_MS]
      */
     scheduleRefresh({ force = false, delayMs = MarketShouterApp.REFRESH_DEBOUNCE_MS } = {}) {
-        if (!this.rendered && !force) return;
+        if (!this.rendered && !force) {
+            if (this._preparingContext) {
+                this._needsPostRenderRefresh = true;
+            }
+            return;
+        }
         this._refreshForce = this._refreshForce || force;
         if (this._refreshTimer) {
             clearTimeout(this._refreshTimer);
@@ -346,8 +397,8 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
     }
 
     /** @override */
-    _preRender(context, options) {
-        if (super._preRender) super._preRender(context, options);
+    async _preRender(context, options) {
+        if (super._preRender) await super._preRender(context, options);
         this._preservedSearchState = this._captureSearchState();
     }
 
@@ -371,66 +422,69 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
     /** @override */
     async _prepareContext(options) {
-        if (!this._preservedSearchState && this.element) {
-            this._preservedSearchState = this._captureSearchState();
-        }
+        this._preparingContext = true;
+        try {
+            this._preservedSearchState = this.element ? this._captureSearchState() : null;
 
-        const snapshot = this._computeVisibleState();
-        const {
-            itemCount,
-            shopActorUuid,
-            isGM,
-            pendingCount,
-            showItemBuilder,
-            positionClass,
-            _rawCustomButtons: customButtons
-        } = snapshot;
+            const snapshot = this._computeVisibleState();
+            const {
+                itemCount,
+                shopActorUuid,
+                isGM,
+                pendingCount,
+                showItemBuilder,
+                positionClass,
+                _rawCustomButtons: customButtons
+            } = snapshot;
 
-        // Detect shop actor context from selected token
-        let shopActorImg = null;
-        let shopActorName = null;
-        if (shopActorUuid) {
-            try {
-                const shopActor = await fromUuid(shopActorUuid);
-                if (shopActor) {
-                    shopActorImg = shopActor.img;
-                    shopActorName = shopActor.name;
-                    this.currentShopActorUuid = shopActorUuid;
+            // Detect shop actor context from selected token
+            let shopActorImg = null;
+            let shopActorName = null;
+            if (shopActorUuid) {
+                try {
+                    const shopActor = await fromUuid(shopActorUuid);
+                    if (shopActor) {
+                        shopActorImg = shopActor.img;
+                        shopActorName = shopActor.name;
+                        this.currentShopActorUuid = shopActorUuid;
 
-                    // Pre-cache shop items
-                    const shopData = await services.itemDataServices.getShopItems(shopActorUuid);
-                    this.searchableItems = shopData?.filteredItems?.items || [];
+                        // Pre-cache shop items
+                        const shopData = await services.itemDataServices.getShopItems(shopActorUuid);
+                        this.searchableItems = shopData?.filteredItems?.items || [];
+                    }
+                } catch (err) {
+                    console.error("Marketplace | Failed to fetch shop actor data for MarketShouter:", err);
                 }
-            } catch (err) {
-                console.error("Marketplace | Failed to fetch shop actor data for MarketShouter:", err);
+            } else {
+                this.currentShopActorUuid = null;
+                this.searchableItems = null;
             }
-        } else {
-            this.currentShopActorUuid = null;
-            this.searchableItems = null;
+
+            this._lastRenderedSnapshot = snapshot;
+            this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
+
+            const initialPositionStyle = this._buildInitialContainerStyle(
+                this._computePositionStyles(positionClass)
+            );
+            const searchValue = this._preservedSearchState?.value ?? this.searchQuery;
+            const isExpanded = Boolean(this._preservedSearchState?.expanded || this._shouldStayExpanded());
+
+            return {
+                itemCount,
+                shopActorImg,
+                shopActorName,
+                isGM,
+                pendingCount,
+                showItemBuilder,
+                customButtons,
+                positionClass,
+                initialPositionStyle,
+                isExpanded,
+                searchQuery: searchValue
+            };
+        } finally {
+            this._preparingContext = false;
         }
-
-        this._lastRenderedSnapshot = snapshot;
-        this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
-
-        const initialPositionStyle = this._buildInitialContainerStyle(
-            this._computePositionStyles(positionClass)
-        );
-        const searchValue = this._preservedSearchState?.value ?? this.searchQuery;
-        const isExpanded = Boolean(this._preservedSearchState?.expanded || this._shouldStayExpanded());
-
-        return {
-            itemCount,
-            shopActorImg,
-            shopActorName,
-            isGM,
-            pendingCount,
-            showItemBuilder,
-            customButtons,
-            positionClass,
-            initialPositionStyle,
-            isExpanded,
-            searchQuery: searchValue
-        };
     }
 
     /** @override */
@@ -519,11 +573,10 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
         // Global Outside click listener to dismiss search dropdown
         const outsideClickListener = (event) => {
-            if (!this.element.contains(event.target)) {
-                this._setResultsVisible(resultsPanel, false);
-                if (!this._shouldStayExpanded()) {
-                    this._scheduleCollapse(0);
-                }
+            if (!this.element || this.element.contains(event.target)) return;
+            this._setResultsVisible(resultsPanel, false);
+            if (!this._shouldStayExpanded()) {
+                this._scheduleCollapse(0);
             }
         };
 
@@ -540,11 +593,10 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             if (this.searchQuery.length > 0) {
                 clearBtn.classList.remove("is-hidden");
             }
-            if (preserved.expanded || this._shouldStayExpanded()) {
-                this._setExpanded(true);
-            }
             if (preserved.resultsVisible && this.searchQuery.length >= 2) {
                 this._handleSearch(resultsPanel, resultsList, resultsCountSpan, clearBtn);
+            } else {
+                this._resultsVisible = false;
             }
             if (preserved.focused) {
                 this._isFocused = true;
@@ -556,9 +608,27 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
                         // Ignore inputs that do not support selection ranges
                     }
                 }
+            } else {
+                this._isFocused = false;
+            }
+
+            if (this._shouldStayExpanded()) {
+                this._expand();
+            } else if (preserved.expanded) {
+                this._setExpanded(true);
+                this._scheduleCollapse();
+            } else {
+                this._setExpanded(false);
             }
         } else if (this._shouldStayExpanded()) {
-            this._setExpanded(true);
+            this._expand();
+        } else {
+            this._setExpanded(false);
+        }
+
+        if (this._needsPostRenderRefresh) {
+            this._needsPostRenderRefresh = false;
+            this.scheduleRefresh();
         }
     }
 
@@ -840,10 +910,24 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         ].filter(Boolean);
 
         // Remove stale targets
+        let removedAny = false;
         for (const prev of Array.from(this._observedBottomLeftTargets)) {
             if (!nextTargets.includes(prev)) {
                 this._bottomLeftResizeObserver?.unobserve(prev);
                 this._observedBottomLeftTargets.delete(prev);
+                removedAny = true;
+            }
+        }
+
+        // Re-bind attribute observer when stale nodes are removed since MutationObserver lacks unobserve()
+        if (removedAny && this._bottomLeftAttrObserver) {
+            this._bottomLeftAttrObserver.disconnect();
+            for (const remaining of this._observedBottomLeftTargets) {
+                this._bottomLeftAttrObserver.observe(remaining, {
+                    attributes: true,
+                    attributeFilter: ["class", "style"],
+                    subtree: false
+                });
             }
         }
 
@@ -1017,11 +1101,21 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this._refreshForce = false;
         if (this._globalClickListener) {
             document.removeEventListener("click", this._globalClickListener);
+            this._globalClickListener = null;
         }
         this._teardownPositionObservers();
         for (const appId of Array.from(this._windowClassObservers.keys())) {
             this.unobserveWindowElement(appId);
         }
+        this._lastRenderedStateKey = null;
+        this._lastRenderedSnapshot = null;
+        this._preservedSearchState = null;
+        this._isExpanded = false;
+        this._isHovered = false;
+        this._isFocused = false;
+        this._resultsVisible = false;
+        this._preparingContext = false;
+        this._needsPostRenderRefresh = false;
         return super.close(options);
     }
 
