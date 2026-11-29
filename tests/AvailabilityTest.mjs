@@ -583,7 +583,7 @@ export class AvailabilityTest extends game.shadowrun5e.tests.SuccessTest {
                 const newPenalty = (this.data.failPenalty || 0) - 1;
                 const itemName = foundry.utils.getProperty(this.actor, `system.shop.inventory.${entryId}.name`) || "Item";
                 
-                const htmlContent = await renderTemplate(
+                const htmlContent = await foundry.applications.handlebars.renderTemplate(
                     "modules/sr5-marketplace/templates/documents/tests/availability-failure-retry-dialog.html", 
                     {
                         itemName,

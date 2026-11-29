@@ -20,6 +20,7 @@
     "dev": "vite",
     "build": "vite build",
     "test": "node helpers/test_css_no_important.mjs",
+    "test:unit": "node --test deploymentTests/unit/*.test.mjs",
     "test:colors": "node helpers/test_theme_colors.mjs",
     "quench": "node scripts/quench.mjs",
     "test:quench": "node scripts/quench.mjs",
