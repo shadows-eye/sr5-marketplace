@@ -1129,41 +1129,54 @@ for (const tokenHook of ["createToken", "deleteToken"]) {
 /**
  * Reactively refresh the MarketShouter widget when the sidebar is collapsed or expanded.
  */
-Hooks.on("collapseSidebar", (sidebar, collapsed) => {
+const refreshMarketShouterPosition = () => {
     const shouter = foundry.applications.instances.get("marketshouter");
-    if (shouter) {
-        if (typeof shouter.updatePosition === "function") {
-            shouter.updatePosition();
-        } else {
-            shouter.render();
-        }
+    if (!shouter) return;
+    if (typeof shouter.schedulePositionUpdate === "function") {
+        shouter.schedulePositionUpdate();
+    } else if (typeof shouter.updatePosition === "function") {
+        shouter.updatePosition();
+    }
+};
+
+Hooks.on("collapseSidebar", () => {
+    const shouter = foundry.applications.instances.get("marketshouter");
+    if (!shouter) return;
+    if (typeof shouter.schedulePositionUpdate === "function" || typeof shouter.updatePosition === "function") {
+        refreshMarketShouterPosition();
+    } else {
+        shouter.render();
     }
 });
 
 /**
  * Reactively adjust MarketShouter z-index when Marketplace or ItemBuilder windows open or close.
  */
-const refreshMarketShouterPosition = () => {
-    const shouter = foundry.applications.instances.get("marketshouter");
-    if (shouter && shouter.rendered && typeof shouter.updatePosition === "function") {
-        shouter.updatePosition();
-    }
+const isTrackedMarketplaceWindow = (app) =>
+    Boolean(
+        app
+        && app.id !== "marketshouter"
+        && (app.id === "inGameMarketplace" || app.id === "itemBuilder" || app.element?.classList?.contains("sr5-marketplace"))
+    );
+
+const trackMarketplaceWindowHooks = (renderHook, closeHook, fallbackId) => {
+    Hooks.on(renderHook, (app) => {
+        if (fallbackId === null && !isTrackedMarketplaceWindow(app)) return;
+        const shouter = foundry.applications.instances.get("marketshouter");
+        if (app?.element) shouter?.observeWindowElement?.(app.id || fallbackId, app.element);
+        if (shouter?.rendered) refreshMarketShouterPosition();
+    });
+    Hooks.on(closeHook, (app) => {
+        if (fallbackId === null && !isTrackedMarketplaceWindow(app)) return;
+        const shouter = foundry.applications.instances.get("marketshouter");
+        shouter?.unobserveWindowElement?.(app?.id || fallbackId);
+        if (shouter?.rendered) refreshMarketShouterPosition();
+    });
 };
 
-Hooks.on("renderInGameMarketplace", refreshMarketShouterPosition);
-Hooks.on("closeInGameMarketplace", refreshMarketShouterPosition);
-Hooks.on("renderItemBuilderApp", refreshMarketShouterPosition);
-Hooks.on("closeItemBuilderApp", refreshMarketShouterPosition);
-Hooks.on("renderApplicationV2", (app) => {
-    if (app?.id === "inGameMarketplace" || app?.id === "itemBuilder") {
-        refreshMarketShouterPosition();
-    }
-});
-Hooks.on("closeApplicationV2", (app) => {
-    if (app?.id === "inGameMarketplace" || app?.id === "itemBuilder") {
-        refreshMarketShouterPosition();
-    }
-});
+trackMarketplaceWindowHooks("renderInGameMarketplace", "closeInGameMarketplace", "inGameMarketplace");
+trackMarketplaceWindowHooks("renderItemBuilderApp", "closeItemBuilderApp", "itemBuilder");
+trackMarketplaceWindowHooks("renderApplicationV2", "closeApplicationV2", null);
 
 // --- Seed default skills on new Shop Actor creation ---
 async function seedDefaultSkills(actor) {
