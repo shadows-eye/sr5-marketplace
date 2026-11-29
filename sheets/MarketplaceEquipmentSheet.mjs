@@ -130,7 +130,7 @@ export function getMarketplaceEquipmentSheetClass(forceRefresh = false) {
                 return;
             }
 
-            const render = foundry.applications.handlebars?.renderTemplate || globalThis.renderTemplate;
+            const render = foundry.applications.handlebars.renderTemplate;
 
             // 1. Render and insert header partial
             try {
