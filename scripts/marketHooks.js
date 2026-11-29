@@ -419,7 +419,7 @@ const initializeSettings = () => {
         },
         default: "top-right",
         onChange: () => {
-            MarketShouterApp.renderApp();
+            MarketShouterApp.renderApp({ force: true });
         }
     });
 
@@ -1029,12 +1029,9 @@ Hooks.on("updateUser", (user, changes) => {
 
     // Refresh the MarketShouter badge when user baskets or approval requests update
     if (foundry.utils.hasProperty(changes, "flags.sr5-marketplace.basket")) {
-        const shouter = foundry.applications.instances.get("marketshouter");
-        if (shouter) {
-            // Re-render if GM (to show new player requests instantly) OR if the user is modifying their own basket
-            if (game.user.isGM || user.id === game.user.id) {
-                shouter.render();
-            }
+        if (MarketShouterApp.shouldRefreshForUserUpdate(user, changes)) {
+            const shouter = foundry.applications.instances.get("marketshouter");
+            shouter?.scheduleRefresh();
         }
 
         // Reactively sync basket associations for the user whose basket changed
@@ -1096,20 +1093,16 @@ Hooks.on("canvasReady", () => {
  */
 Hooks.on("controlToken", (token, controlled) => {
     const shouter = foundry.applications.instances.get("marketshouter");
-    if (shouter) {
-        shouter.render();
-    }
+    shouter?.scheduleRefresh();
 });
 
 /**
  * Reactively refresh the MarketShouter widget when a token moves into/out of a shop region.
  */
 Hooks.on("updateToken", (token, changes) => {
-    if ("x" in changes || "y" in changes) {
+    if (MarketShouterApp.shouldRefreshForTokenUpdate(token, changes)) {
         const shouter = foundry.applications.instances.get("marketshouter");
-        if (shouter) {
-            shouter.render();
-        }
+        shouter?.scheduleRefresh();
     }
 });
 
@@ -1118,27 +1111,20 @@ Hooks.on("updateToken", (token, changes) => {
  */
 Hooks.on("canvasReady", () => {
     const shouter = foundry.applications.instances.get("marketshouter");
-    if (shouter) {
-        shouter.render();
-    }
+    shouter?.scheduleRefresh();
 });
 
 /**
- * Reactively refresh the MarketShouter widget when a token is created or deleted.
+ * Reactively refresh the MarketShouter widget when a shop or controlled token is created or deleted.
  */
-Hooks.on("createToken", () => {
-    const shouter = foundry.applications.instances.get("marketshouter");
-    if (shouter) {
-        shouter.render();
-    }
-});
-
-Hooks.on("deleteToken", () => {
-    const shouter = foundry.applications.instances.get("marketshouter");
-    if (shouter) {
-        shouter.render();
-    }
-});
+for (const tokenHook of ["createToken", "deleteToken"]) {
+    Hooks.on(tokenHook, (tokenDoc) => {
+        if (MarketShouterApp.shouldRefreshForTokenLifecycle(tokenDoc)) {
+            const shouter = foundry.applications.instances.get("marketshouter");
+            shouter?.scheduleRefresh();
+        }
+    });
+}
 
 /**
  * Reactively refresh the MarketShouter widget when the sidebar is collapsed or expanded.

@@ -8,6 +8,8 @@ import { inGameMarketplace } from "./inGameMarketplace.mjs";
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) {
+    static REFRESH_DEBOUNCE_MS = 60;
+
     constructor(options = {}) {
         super(options);
         this.basketService = new services.BasketService();
@@ -17,6 +19,9 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this.searchableItems = null;
         this._sidebarObserver = null;
         this._bottomLeftObserver = null;
+        this._refreshTimer = null;
+        this._refreshForce = false;
+        this._lastRenderedStateKey = null;
         this._onWindowResize = () => this.updatePosition();
     }
 
@@ -61,20 +66,180 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         return null;
     }
 
-    /** @override */
-    async _prepareContext(options) {
+    /**
+     * Checks whether the active scene contains any shop-linked regions.
+     * @returns {boolean}
+     */
+    static hasShopRegionsOnScene() {
+        return Boolean(
+            canvas?.ready
+            && canvas.scene?.regions?.some(r => r.flags?.["sr5-marketplace"]?.shopActorUuid)
+        );
+    }
+
+    /**
+     * Returns true if the token document represents a Marketplace shop/factory actor.
+     * @param {object} tokenDoc
+     * @returns {boolean}
+     */
+    static isShopToken(tokenDoc) {
+        return tokenDoc?.actor?.type === "sr5-marketplace.shop";
+    }
+
+    /**
+     * Returns true if the given token document is currently controlled by this client.
+     * @param {object} tokenDoc
+     * @returns {boolean}
+     */
+    static isControlledToken(tokenDoc) {
+        if (!tokenDoc?.id || !canvas?.tokens?.controlled?.length) return false;
+        return canvas.tokens.controlled.some(t => (t.document || t)?.id === tokenDoc.id);
+    }
+
+    /**
+     * Filters `updateToken` hook events to only position changes that can affect this client's MarketShouter.
+     * @param {object} tokenDoc
+     * @param {object} changes
+     * @returns {boolean}
+     */
+    static shouldRefreshForTokenUpdate(tokenDoc, changes) {
+        if (!changes || !("x" in changes || "y" in changes)) return false;
+        if (!MarketShouterApp.hasShopRegionsOnScene()) return false;
+        return MarketShouterApp.isShopToken(tokenDoc) || MarketShouterApp.isControlledToken(tokenDoc);
+    }
+
+    /**
+     * Filters `createToken` / `deleteToken` hook events to shop tokens or locally controlled tokens.
+     * @param {object} tokenDoc
+     * @returns {boolean}
+     */
+    static shouldRefreshForTokenLifecycle(tokenDoc) {
+        return MarketShouterApp.isShopToken(tokenDoc) || MarketShouterApp.isControlledToken(tokenDoc);
+    }
+
+    /**
+     * Filters `updateUser` hook events to basket flag updates relevant to the current client.
+     * @param {object} user
+     * @param {object} changes
+     * @returns {boolean}
+     */
+    static shouldRefreshForUserUpdate(user, changes) {
+        if (!foundry.utils.hasProperty(changes, "flags.sr5-marketplace.basket")) return false;
+        return Boolean(game.user?.isGM || user?.id === game.user?.id);
+    }
+
+    _computeShowItemBuilder(isGM) {
+        if (isGM) return true;
+        if (canvas?.ready && canvas.tokens?.placeables) {
+            return canvas.tokens.placeables.some(t =>
+                t.actor?.type === "sr5-marketplace.shop"
+                && t.actor?.system?.shop?.isFactory
+            );
+        }
+        return false;
+    }
+
+    _getVisibleCustomButtons() {
+        return Array.from(MarketShouterApp.registeredButtons.values())
+            .filter(btn => typeof btn.visible === "function" ? btn.visible() : (btn.visible !== false))
+            .sort((a, b) => (a.order || 100) - (b.order || 100));
+    }
+
+    _computeVisibleState() {
+        const shopActorUuid = this._detectShopActorUuid();
         let itemCount = 0;
         try {
-            const basket = await this.basketService.getBasket();
-            itemCount = basket?.shoppingCartItems?.length ?? 0;
+            itemCount = this.basketService.getBasketItemCount();
         } catch (e) {
             console.error("Marketplace | Failed to fetch basket item count for MarketShouter:", e);
         }
 
+        const isGM = Boolean(game.user?.isGM);
+        const pendingCount = isGM
+            ? (game.sr5marketplace?.api?.marketplace?.getPendingRequestCount?.() ?? 0)
+            : 0;
+        const showItemBuilder = this._computeShowItemBuilder(isGM);
+        const visibleButtons = this._getVisibleCustomButtons();
+        const customButtons = visibleButtons.map(btn => ({
+            id: btn.id,
+            title: btn.title ?? "",
+            icon: btn.icon ?? "",
+            html: btn.html ?? "",
+            order: btn.order ?? 100
+        }));
+        const positionClass = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+
+        return {
+            shopActorUuid,
+            itemCount,
+            pendingCount,
+            isGM,
+            showItemBuilder,
+            customButtons,
+            positionClass,
+            _rawCustomButtons: visibleButtons
+        };
+    }
+
+    _serializeVisibleState(snapshot) {
+        return JSON.stringify({
+            shopActorUuid: snapshot.shopActorUuid,
+            itemCount: snapshot.itemCount,
+            pendingCount: snapshot.pendingCount,
+            isGM: snapshot.isGM,
+            showItemBuilder: snapshot.showItemBuilder,
+            customButtons: snapshot.customButtons,
+            positionClass: snapshot.positionClass
+        });
+    }
+
+    /**
+     * Coalesces rapid reactive triggers and only re-renders when visible MarketShouter state changes.
+     * @param {object} [options={}]
+     * @param {boolean} [options.force=false]
+     * @param {number} [options.delayMs=MarketShouterApp.REFRESH_DEBOUNCE_MS]
+     */
+    scheduleRefresh({ force = false, delayMs = MarketShouterApp.REFRESH_DEBOUNCE_MS } = {}) {
+        if (!this.rendered && !force) return;
+        this._refreshForce = this._refreshForce || force;
+        if (this._refreshTimer) {
+            clearTimeout(this._refreshTimer);
+        }
+        this._refreshTimer = setTimeout(() => {
+            this._flushRefresh();
+        }, delayMs);
+    }
+
+    _flushRefresh() {
+        this._refreshTimer = null;
+        const force = this._refreshForce;
+        this._refreshForce = false;
+        if (!this.rendered && !force) return;
+
+        const snapshot = this._computeVisibleState();
+        const stateKey = this._serializeVisibleState(snapshot);
+        if (!force && stateKey === this._lastRenderedStateKey) {
+            return;
+        }
+        this.render({ force });
+    }
+
+    /** @override */
+    async _prepareContext(options) {
+        const snapshot = this._computeVisibleState();
+        const {
+            itemCount,
+            shopActorUuid,
+            isGM,
+            pendingCount,
+            showItemBuilder,
+            positionClass,
+            _rawCustomButtons: customButtons
+        } = snapshot;
+
         // Detect shop actor context from selected token
         let shopActorImg = null;
         let shopActorName = null;
-        let shopActorUuid = this._detectShopActorUuid();
         if (shopActorUuid) {
             try {
                 const shopActor = await fromUuid(shopActorUuid);
@@ -95,25 +260,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             this.searchableItems = null;
         }
 
-        const isGM = game.user.isGM;
-        const pendingCount = isGM ? game.sr5marketplace.api.marketplace.getPendingRequestCount() : 0;
-
-        let showItemBuilder = isGM;
-        if (!isGM && canvas.ready && canvas.tokens) {
-            const hasFactoryOnScene = canvas.tokens.placeables.some(t =>
-                t.actor?.type === "sr5-marketplace.shop" &&
-                t.actor?.system?.shop?.isFactory
-            );
-            if (hasFactoryOnScene) {
-                showItemBuilder = true;
-            }
-        }
-
-        const customButtons = Array.from(MarketShouterApp.registeredButtons.values())
-            .filter(btn => typeof btn.visible === "function" ? btn.visible() : (btn.visible !== false))
-            .sort((a, b) => (a.order || 100) - (b.order || 100));
-
-        const positionClass = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+        this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
 
         return {
             itemCount,
@@ -500,6 +647,11 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
     /** @override */
     async close(options = {}) {
+        if (this._refreshTimer) {
+            clearTimeout(this._refreshTimer);
+            this._refreshTimer = null;
+        }
+        this._refreshForce = false;
         if (this._globalClickListener) {
             document.removeEventListener("click", this._globalClickListener);
         }
@@ -529,17 +681,19 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         console.log(`SR5 Marketplace | Registered MarketShouter button: ${id}`);
         const app = foundry.applications.instances.get("marketshouter");
         if (app && app.rendered) {
-            app.render(true);
+            app.scheduleRefresh({ force: true });
         }
     }
 
     /**
      * Renders or re-renders the current MarketShouter application instance.
+     * @param {object} [options={}]
+     * @param {boolean} [options.force=false]
      */
-    static renderApp() {
+    static renderApp({ force = false } = {}) {
         const app = foundry.applications.instances.get("marketshouter");
         if (app && app.rendered) {
-            app.render(true);
+            app.scheduleRefresh({ force });
         }
     }
 

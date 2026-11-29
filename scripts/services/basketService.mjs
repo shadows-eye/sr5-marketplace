@@ -25,20 +25,26 @@ export class BasketService {
             orderReviewItems: []
         };
     }
+    _resolveUser(userId = null) {
+        return userId ? game.users?.get?.(userId) : game.user;
+    }
+
     /**
      * Gets the entire basket state for a given user, merged with defaults.
      * If no userId is provided, it defaults to the current game user.
      * @param {string|null} userId The ID of the user to get the basket for.
+     * @param {object} [options={}]
+     * @param {boolean} [options.readOnly=false] When true, never persists price sync mutations back to user flags.
      * @returns {Promise<object>}
      */
-    async getBasket(userId = null) {
-        const user = userId ? game.users.get(userId) : game.user;
+    async getBasket(userId = null, { readOnly = false } = {}) {
+        const user = this._resolveUser(userId);
         if (!user) return this._getDefaultBasketState();
 
         const savedBasket = await user.getFlag(MODULE_ID, FLAGKEY_Basket) || {};
         const basket = foundry.utils.mergeObject(this._getDefaultBasketState(), savedBasket);
 
-        if (basket.shopActorUuid) {
+        if (!readOnly && basket.shopActorUuid) {
             const shopActor = await fromUuid(basket.shopActorUuid);
             if (shopActor && typeof shopActor.findInventoryItem === "function") {
                 let updated = false;
@@ -64,6 +70,18 @@ export class BasketService {
         }
 
         return basket;
+    }
+
+    /**
+     * Reads the basket item count synchronously without mutating or persisting user flags.
+     * @param {string|null} [userId=null] The ID of the user to read the basket count for.
+     * @returns {number}
+     */
+    getBasketItemCount(userId = null) {
+        const user = this._resolveUser(userId);
+        if (!user || typeof user.getFlag !== "function") return 0;
+        const savedBasket = user.getFlag(MODULE_ID, FLAGKEY_Basket);
+        return Array.isArray(savedBasket?.shoppingCartItems) ? savedBasket.shoppingCartItems.length : 0;
     }
 
     /**
