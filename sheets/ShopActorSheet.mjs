@@ -1,7 +1,7 @@
 import MarketplaceDocumentSheetMixin from "../scripts/apps/documents/actors/marketplace-document-sheet-mixin.mjs";
 import enrichHTML from '../scripts/services/enricher.mjs';
 import { simpleAll, opposedAll, teamworkAll } from "../tests/SR5_Tests.mjs";
-import { InventoryRules } from "../scripts/services/_module.mjs";
+import { InventoryRules, systemDataModel } from "../scripts/services/_module.mjs";
 import { inGameMarketplace } from "../scripts/apps/inGameMarketplace.mjs";
 import { CompendiumItemBrowserApp } from "../scripts/apps/CompendiumItemBrowserApp.mjs";
 import { SearchService } from "../scripts/services/searchTag.mjs";
@@ -434,16 +434,7 @@ export class ShopActorSheet extends MarketplaceDocumentSheetMixin(ActorSheet) {
                     const sourceItem = await fromUuid(itemData.itemUuid);
                     if (!sourceItem) continue;
 
-                    let sourceCost = sourceItem.system?.technology?.cost;
-                    if (sourceCost && typeof sourceCost === "object") sourceCost = sourceCost.value;
-                    if (sourceCost === undefined || sourceCost === null || sourceCost === 0) {
-                        sourceCost = sourceItem.system?.cost;
-                        if (sourceCost && typeof sourceCost === "object") sourceCost = sourceCost.value;
-                    }
-                    if (sourceCost === undefined || sourceCost === null || sourceCost === 0) {
-                        sourceCost = sourceItem.system?.technology?.calculated?.cost?.value;
-                    }
-                    sourceCost = Number(sourceCost) || 0;
+                    const sourceCost = systemDataModel.getCost(sourceItem);
 
                     let categoryType = sourceItem.type;
                     if (categoryType === "weapon") {

@@ -326,12 +326,18 @@ export class SystemDataMapperService {
 
         if (typeof avail === "object") {
             const base = Number(avail.base ?? avail.value) || 0;
-            const value = Number(avail.value ?? avail.base) || 0;
-            let restriction = avail.restriction || "none";
+            const hasChanges = Array.isArray(avail.changes) && avail.changes.length > 0;
+            const value = (hasChanges && avail.value !== undefined)
+                ? (Number(avail.value) || 0)
+                : (Number(avail.value) || base);
+            let restriction = avail.restriction || avail.type || "none";
             if (!["none", "restricted", "forbidden"].includes(restriction)) {
                 restriction = this.restrictionFromSuffix(String(restriction));
             }
-            const label = avail.label || this.composeAvailabilityValue(value, restriction);
+            const rawLabel = typeof avail.label === "string" ? avail.label.trim() : "";
+            const label = (rawLabel && !(rawLabel === "0" && (value > 0 || restriction !== "none")))
+                ? rawLabel
+                : this.composeAvailabilityValue(value, restriction);
             return { base, value, restriction, label };
         }
 
@@ -507,11 +513,17 @@ export class SystemDataMapperService {
         const totalCost = Math.max(0, Number(totals.totalCost) || 0);
         const costPath = systemDataModel.getCostPath(baseItemData);
         const currentCost = foundry.utils.getProperty(baseItemData, costPath);
-        if (currentCost !== null && typeof currentCost === "object" && "value" in currentCost) {
-            foundry.utils.setProperty(baseItemData, `${costPath}.value`, totalCost);
-            if ("base" in currentCost) {
-                foundry.utils.setProperty(baseItemData, `${costPath}.base`, totalCost);
-            }
+        const schema = systemDataModel.getItemSchema(baseItemData);
+        const costField = costPath === "system.technology.cost"
+            ? schema?.fields?.technology?.fields?.cost
+            : schema?.fields?.cost;
+        if ((currentCost !== null && typeof currentCost === "object") || Boolean(costField?.fields)) {
+            foundry.utils.setProperty(baseItemData, costPath, {
+                ...(typeof currentCost === "object" && currentCost !== null ? currentCost : {}),
+                base: totalCost,
+                value: totalCost,
+                changes: Array.isArray(currentCost?.changes) ? currentCost.changes : []
+            });
         } else {
             foundry.utils.setProperty(baseItemData, costPath, totalCost);
         }
@@ -520,30 +532,22 @@ export class SystemDataMapperService {
         const parsedAvail = this.parseAvailability(totals.combinedAvailability);
         const availPath = systemDataModel.getAvailabilityPath(baseItemData);
         const currentAvail = foundry.utils.getProperty(baseItemData, availPath);
-        if (currentAvail !== null && typeof currentAvail === "object") {
+        const availField = availPath === "system.technology.availability"
+            ? schema?.fields?.technology?.fields?.availability
+            : schema?.fields?.availability;
+        const isObjectAvailSchema = Boolean(availField?.fields);
+
+        if ((currentAvail !== null && typeof currentAvail === "object") || isObjectAvailSchema) {
             foundry.utils.setProperty(baseItemData, availPath, {
-                ...currentAvail,
+                ...(typeof currentAvail === "object" && currentAvail !== null ? currentAvail : {}),
                 base: parsedAvail.base,
                 value: parsedAvail.value,
                 restriction: parsedAvail.restriction,
-                label: parsedAvail.label
+                label: parsedAvail.label,
+                changes: Array.isArray(currentAvail?.changes) ? currentAvail.changes : []
             });
         } else {
-            const schema = systemDataModel.getItemSchema(baseItemData);
-            const isObjectSchema = schema && (
-                schema.fields?.technology?.fields?.availability ||
-                schema.fields?.availability
-            );
-            if (isObjectSchema) {
-                foundry.utils.setProperty(baseItemData, availPath, {
-                    base: parsedAvail.base,
-                    value: parsedAvail.value,
-                    restriction: parsedAvail.restriction,
-                    label: parsedAvail.label
-                });
-            } else {
-                foundry.utils.setProperty(baseItemData, availPath, parsedAvail.label);
-            }
+            foundry.utils.setProperty(baseItemData, availPath, parsedAvail.label);
         }
 
         // 3. Essence

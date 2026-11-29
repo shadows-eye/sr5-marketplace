@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [14.006.3] - 2026-11-29
+
+A smooth stability and performance update keeping your multiplayer sessions lag-free and the quick-search bar rock solid! ✨
+
+### 🎲 What's New & Fixed
+- **Smoother Multiplayer Performance**: Resolved repeated background UI refreshes during multiplayer play so token movements and group activity no longer cause lag spikes.
+- **Jitter-Free Quick-Search Bar**: Fixed visual flickering and positioning jumps when opening, resizing, or collapsing the sidebar and game windows.
+- **Stable Search & Typing**: Hovering near the edges of the floating search bar no longer causes it to open and close repeatedly, and your typed search stays open even while cart badges update in the background.
+- **Cleaner Character & NPC Creation**: Resolved compatibility warnings when generating characters and NPCs so everything runs smoothly on Foundry v14 and beyond.
+
+Update directly in Foundry VTT via the **Add-on Modules** tab!
+More info & modules at **https://shadowplays.de/module/sr5-marketplace** 🎲⚡
+
+---
+
 ## [14.006.2] - 2026-11-17
 
 🎲 **What's New & Fixed:**

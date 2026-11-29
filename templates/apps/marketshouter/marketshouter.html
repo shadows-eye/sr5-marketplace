@@ -1,4 +1,4 @@
-<div class="marketshouter-container pos-{{positionClass}}">
+<div class="marketshouter-container pos-{{positionClass}}{{#if isExpanded}} is-expanded{{/if}}"{{#if initialPositionStyle}} style="{{initialPositionStyle}}"{{/if}}>
     <div class="marketshouter-bar">
         <!-- Search Input Wrap (Slides out on hover of the capsule bar) -->
         <div class="marketshouter-search-wrap">
@@ -8,7 +8,7 @@
                 onerror="this.src='/icons/svg/mystery-man.svg'">
             {{/if}}
             <i class="fas fa-search marketshouter-search-icon"></i>
-            <input type="text" class="marketshouter-search"
+            <input type="text" class="marketshouter-search" value="{{searchQuery}}"
                 placeholder="{{#if shopActorName}}{{localize 'SR5Marketplace.Marketshouter.SearchShop' name=shopActorName}}{{else}}{{localize 'SR5Marketplace.Marketshouter.SearchCompendiumItems'}}{{/if}}"
                 autocomplete="off">
             <i class="fas fa-times marketshouter-clear-btn is-hidden"

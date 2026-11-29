@@ -1,6 +1,7 @@
 import { BUILDS, RANKS, SCHOOLS, SOCIETIES, ARCHETYPES, METATYPES, LABELS } from "./NPCTemplate.enc.mjs";
 import { MAPPING } from "./chummer-corp-mapping.enc.mjs";
 import { SKILL_METADATA } from "../lib/constants.mjs";
+import { systemDataModel } from "../services/systemDataModel.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -928,31 +929,10 @@ export class SR5CreateActorApp extends HandlebarsApplicationMixin(ApplicationV2)
                         if (entry) {
                             if (entry.type === "skill" || entry.type === "contact") continue;
 
-                            // Extract cost
-                            let baseCost = entry.system?.technology?.cost;
-                            if (baseCost && typeof baseCost === "object") baseCost = baseCost.value;
-                            baseCost = Number(baseCost) || 0;
-
-                            if (baseCost === 0) {
-                                let altCost = entry.system?.cost;
-                                if (altCost && typeof altCost === "object") altCost = altCost.value;
-                                baseCost = Number(altCost) || 0;
-                            }
-                            if (baseCost === 0) {
-                                baseCost = Number(entry.system?.technology?.calculated?.cost?.value) || 0;
-                            }
-
-                            // Extract availability
-                            let baseAvailability = entry.system?.technology?.availability;
-                            if (baseAvailability && typeof baseAvailability === "object") baseAvailability = baseAvailability.value;
-                            if (!baseAvailability) {
-                                baseAvailability = entry.system?.availability;
-                                if (baseAvailability && typeof baseAvailability === "object") baseAvailability = baseAvailability.value;
-                            }
-                            if (!baseAvailability) {
-                                baseAvailability = entry.system?.technology?.calculated?.availability?.value;
-                            }
-                            baseAvailability = String(baseAvailability || "1R").trim();
+                            // Extract cost and availability via SystemDataModel
+                            const baseCost = systemDataModel.getCost(entry);
+                            const extractedAvail = systemDataModel.getAvailability(entry);
+                            const baseAvailability = (extractedAvail && extractedAvail !== "0") ? extractedAvail : "1R";
 
                             // Dynamic delivery times
                             let buyTimeValue = 24;
@@ -1154,7 +1134,7 @@ export class SR5CreateActorApp extends HandlebarsApplicationMixin(ApplicationV2)
 
         const displayCorp = this.selectedCorp ? this.selectedCorp.toUpperCase() : (lang === "de" ? "KEINE/STANDARD" : "NONE/STANDARD");
 
-        const descriptionHtml = await renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-description.html", {
+        const descriptionHtml = await foundry.applications.handlebars.renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-description.html", {
             tableHeader,
             labelArchetype,
             archetypeLabel,
@@ -1398,7 +1378,7 @@ export class SR5CreateActorApp extends HandlebarsApplicationMixin(ApplicationV2)
 
         const whisperToGM = game.settings.get("sr5-marketplace", "quickBuildWhisperGM");
         if (whisperToGM) {
-            const chatCardHtml = await renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-chat-card.html", {
+            const chatCardHtml = await foundry.applications.handlebars.renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-chat-card.html", {
                 lang,
                 actor,
                 archetypeLabel,

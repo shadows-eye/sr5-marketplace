@@ -269,7 +269,70 @@ export class SystemDataModel {
     }
 
     /**
-     * Reads numeric cost from an item (handling number or modifiable object { value }).
+     * Extracts a numeric value from a SR5 v0.38+ ModifiableField ({ base, value, changes }) or primitive.
+     * Prefers `value` when ActiveEffect changes exist or when `value` is non-zero; falls back to `base`
+     * for unprepared compendium entries where `value` is still 0.
+     * @param {number|string|object|null|undefined} raw
+     * @param {number} [fallback=0]
+     * @returns {number}
+     */
+    extractModifiableNumber(raw, fallback = 0) {
+        if (raw === null || raw === undefined || raw === "") return fallback;
+        if (typeof raw === "object") {
+            const hasChanges = Array.isArray(raw.changes) && raw.changes.length > 0;
+            if (hasChanges && raw.value !== undefined && raw.value !== null) {
+                const modified = Number(raw.value);
+                return Number.isFinite(modified) ? modified : fallback;
+            }
+            const val = raw.value !== undefined && raw.value !== null && raw.value !== ""
+                ? Number(raw.value)
+                : NaN;
+            const base = raw.base !== undefined && raw.base !== null && raw.base !== ""
+                ? Number(raw.base)
+                : NaN;
+            if (Number.isFinite(val) && val !== 0) return val;
+            if (Number.isFinite(base)) return base;
+            return Number.isFinite(val) ? val : fallback;
+        }
+        const cleaned = typeof raw === "string" ? raw.replace(/,/g, "").trim() : raw;
+        const num = Number(cleaned);
+        return Number.isFinite(num) ? num : fallback;
+    }
+
+    /**
+     * Extracts a display availability string from a SR5 v0.38+ AvailabilityField
+     * ({ base, value, restriction, label, changes }) or legacy string/object.
+     * @param {string|number|object|null|undefined} raw
+     * @param {string} [fallback="0"]
+     * @returns {string}
+     */
+    extractAvailabilityString(raw, fallback = "0") {
+        if (raw === null || raw === undefined || raw === "") return fallback;
+        if (typeof raw === "object") {
+            const num = this.extractModifiableNumber(raw, 0);
+            const rawRestriction = raw.restriction && raw.restriction !== "none"
+                ? raw.restriction
+                : (raw.type || "none");
+            const normalizedRestriction = ["none", "restricted", "forbidden"].includes(rawRestriction)
+                ? rawRestriction
+                : SystemDataMapperService.restrictionFromSuffix(String(rawRestriction));
+
+            const rawLabel = typeof raw.label === "string" ? raw.label.trim() : "";
+            if (rawLabel && !(rawLabel === "0" && (num > 0 || normalizedRestriction !== "none"))) {
+                return rawLabel;
+            }
+            if (raw.type && typeof raw.type === "string" && normalizedRestriction === "none") {
+                const v = raw.value ?? raw.base ?? "";
+                return String(v).includes(raw.type) ? String(v) : `${v}${raw.type}`;
+            }
+            return SystemDataMapperService.composeAvailabilityValue(num, normalizedRestriction);
+        }
+        const str = String(raw).trim();
+        return str || fallback;
+    }
+
+    /**
+     * Reads numeric cost from an item (handling number or ModifiableField { base, value, changes }).
      * @param {object} item
      * @returns {number}
      */
@@ -277,22 +340,27 @@ export class SystemDataModel {
         if (!item) return 0;
         const path = this.getCostPath(item);
         const raw = foundry.utils.getProperty(item, path);
-        if (raw !== null && typeof raw === "object" && "value" in raw) {
-            return Number(raw.value) || 0;
+        const primary = this.extractModifiableNumber(raw, NaN);
+        if (Number.isFinite(primary) && primary !== 0) {
+            return primary;
         }
-        if (raw !== undefined && raw !== null && !isNaN(Number(raw))) {
-            return Number(raw);
+
+        const fallbacks = [
+            item.system?.cost,
+            item.system?.technology?.cost,
+            item.system?.technology?.calculated?.cost?.value
+        ];
+        for (const candidate of fallbacks) {
+            const parsed = this.extractModifiableNumber(candidate, NaN);
+            if (Number.isFinite(parsed) && parsed !== 0) {
+                return parsed;
+            }
         }
-        // Fallback for vehicle actors or alternative root cost
-        const fallback = item.system?.cost;
-        if (fallback !== null && typeof fallback === "object" && "value" in fallback) {
-            return Number(fallback.value) || 0;
-        }
-        return Number(fallback) || 0;
+        return Number.isFinite(primary) ? primary : 0;
     }
 
     /**
-     * Sets cost on an item data object.
+     * Sets cost on an item data object (updating both base and value on ModifiableField objects).
      * @param {object} itemData
      * @param {number} cost
      */
@@ -301,8 +369,19 @@ export class SystemDataModel {
         const c = Math.max(0, Number(cost) || 0);
         const path = this.getCostPath(itemData);
         const current = foundry.utils.getProperty(itemData, path);
-        if (current !== null && typeof current === "object" && "value" in current) {
-            foundry.utils.setProperty(itemData, `${path}.value`, c);
+        const schema = this.getItemSchema(itemData);
+        const costField = path === "system.technology.cost"
+            ? schema?.fields?.technology?.fields?.cost
+            : schema?.fields?.cost;
+        const isObjectSchema = Boolean(costField?.fields);
+
+        if ((current !== null && typeof current === "object") || isObjectSchema) {
+            foundry.utils.setProperty(itemData, path, {
+                ...(typeof current === "object" && current !== null ? current : {}),
+                base: c,
+                value: c,
+                changes: Array.isArray(current?.changes) ? current.changes : []
+            });
         } else {
             foundry.utils.setProperty(itemData, path, c);
         }
@@ -316,11 +395,13 @@ export class SystemDataModel {
     getAvailability(item) {
         if (!item) return "0";
         const path = this.getAvailabilityPath(item);
-        const raw = foundry.utils.getProperty(item, path);
-        if (raw !== null && typeof raw === "object") {
-            return raw.label ?? raw.value ?? "0";
+        let raw = foundry.utils.getProperty(item, path);
+        if (raw === undefined || raw === null || raw === "") {
+            raw = item.system?.availability
+                ?? item.system?.technology?.availability
+                ?? item.system?.technology?.calculated?.availability?.value;
         }
-        return String(raw || "0");
+        return this.extractAvailabilityString(raw, "0");
     }
 
     /**
@@ -342,30 +423,23 @@ export class SystemDataModel {
         const parsed = SystemDataMapperService.parseAvailability(availability);
         const path = this.getAvailabilityPath(itemData);
         const current = foundry.utils.getProperty(itemData, path);
-        if (current !== null && typeof current === "object") {
+        const schema = this.getItemSchema(itemData);
+        const availField = path === "system.technology.availability"
+            ? schema?.fields?.technology?.fields?.availability
+            : schema?.fields?.availability;
+        const isObjectSchema = Boolean(availField?.fields);
+
+        if ((current !== null && typeof current === "object") || isObjectSchema) {
             foundry.utils.setProperty(itemData, path, {
-                ...current,
+                ...(typeof current === "object" && current !== null ? current : {}),
                 base: parsed.base,
                 value: parsed.value,
                 restriction: parsed.restriction,
-                label: parsed.label
+                label: parsed.label,
+                changes: Array.isArray(current?.changes) ? current.changes : []
             });
         } else {
-            const schema = this.getItemSchema(itemData);
-            const isObjectSchema = schema && (
-                schema.fields?.technology?.fields?.availability ||
-                schema.fields?.availability
-            );
-            if (isObjectSchema) {
-                foundry.utils.setProperty(itemData, path, {
-                    base: parsed.base,
-                    value: parsed.value,
-                    restriction: parsed.restriction,
-                    label: parsed.label
-                });
-            } else {
-                foundry.utils.setProperty(itemData, path, parsed.label);
-            }
+            foundry.utils.setProperty(itemData, path, parsed.label);
         }
     }
 
@@ -377,10 +451,7 @@ export class SystemDataModel {
     getEssence(item) {
         if (!item) return 0;
         const raw = item.system?.technology?.essence ?? item.system?.essence;
-        if (raw !== null && typeof raw === "object" && "value" in raw) {
-            return Number(raw.value) || 0;
-        }
-        return Number(raw) || 0;
+        return this.extractModifiableNumber(raw, 0);
     }
 
     /**
@@ -390,11 +461,7 @@ export class SystemDataModel {
      */
     getKarma(item) {
         if (!item) return 0;
-        const raw = item.system?.karma;
-        if (raw !== null && typeof raw === "object" && "value" in raw) {
-            return Number(raw.value) || 0;
-        }
-        return Number(raw) || 0;
+        return this.extractModifiableNumber(item.system?.karma, 0);
     }
 
     /**
@@ -498,6 +565,7 @@ export class SystemDataModel {
             "system.rating",
             "system.quantity",
             "system.karma",
+            "system.technology.essence",
             "system.essence",
             "system.range.ranges.category",
             "system.drain",

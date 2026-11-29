@@ -1243,36 +1243,23 @@ export class ItemBuilderApp extends HandlebarsApplicationMixin(ApplicationV2) {
                     // When not actively editing the base item in edit mode, display the combined totals including slotted mods
                     if (!builderData.isEditingBaseItem) {
                         const totals = ItemBuilderApp.calculateTotals(builderData);
-                        if (displayItem.type === "vehicle") {
-                            if (!displayItem.system) displayItem.system = {};
-                            if (typeof displayItem.system.cost === "object" && displayItem.system.cost !== null) {
-                                displayItem.system.cost.value = totals.totalCost;
-                            } else {
-                                displayItem.system.cost = totals.totalCost;
-                            }
-                            if (typeof displayItem.system.availability === "object" && displayItem.system.availability !== null) {
-                                displayItem.system.availability.value = totals.combinedAvailability;
-                            } else {
-                                displayItem.system.availability = totals.combinedAvailability;
-                            }
-                        } else {
-                            if (!displayItem.system) displayItem.system = {};
-                            if (!displayItem.system.technology) displayItem.system.technology = {};
-                            if (typeof displayItem.system.technology.cost === "object" && displayItem.system.technology.cost !== null) {
-                                displayItem.system.technology.cost.value = totals.totalCost;
-                            } else {
-                                displayItem.system.technology.cost = totals.totalCost;
-                            }
-                            if (typeof displayItem.system.technology.availability === "object" && displayItem.system.technology.availability !== null) {
-                                displayItem.system.technology.availability.value = totals.combinedAvailability;
-                            } else {
-                                displayItem.system.technology.availability = totals.combinedAvailability;
-                            }
-                            if (displayItem.system.essence !== undefined) {
-                                if (typeof displayItem.system.essence === "object" && displayItem.system.essence !== null) {
-                                    displayItem.system.essence.value = totals.totalEssence;
+                        if (!displayItem.system) displayItem.system = {};
+                        services.systemDataModel.setCost(displayItem, totals.totalCost);
+                        services.systemDataModel.setAvailability(displayItem, totals.combinedAvailability);
+                        if (displayItem.type !== "vehicle") {
+                            const essencePath = displayItem.system.technology?.essence !== undefined
+                                ? "system.technology.essence"
+                                : (displayItem.system.essence !== undefined ? "system.essence" : null);
+                            if (essencePath) {
+                                const currentEss = foundry.utils.getProperty(displayItem, essencePath);
+                                if (typeof currentEss === "object" && currentEss !== null) {
+                                    foundry.utils.setProperty(displayItem, essencePath, {
+                                        ...currentEss,
+                                        base: totals.totalEssence,
+                                        value: totals.totalEssence
+                                    });
                                 } else {
-                                    displayItem.system.essence = totals.totalEssence;
+                                    foundry.utils.setProperty(displayItem, essencePath, totals.totalEssence);
                                 }
                             }
                         }
@@ -1820,34 +1807,20 @@ export class ItemBuilderApp extends HandlebarsApplicationMixin(ApplicationV2) {
         const isVehicle = baseItem.type === "vehicle";
 
         // 1. Base Cost
-        let rawBaseCost = isVehicle
+        const rawBaseCost = isVehicle
             ? baseItem.system?.cost
             : (baseItem.system?.technology?.cost ?? baseItem.system?.cost);
-        let baseCost = 0;
-        if (typeof rawBaseCost === "object" && rawBaseCost !== null) {
-            baseCost = Number(String(rawBaseCost.value ?? rawBaseCost.base ?? 0).replace(/,/g, '')) || 0;
-        } else {
-            baseCost = Number(String(rawBaseCost ?? 0).replace(/,/g, '')) || 0;
-        }
+        const baseCost = services.systemDataModel.extractModifiableNumber(rawBaseCost, 0);
 
         // 2. Base Availability
-        let rawBaseAvail = isVehicle
+        const rawBaseAvail = isVehicle
             ? baseItem.system?.availability
             : (baseItem.system?.technology?.availability ?? baseItem.system?.availability);
-        let baseAvail = "0";
-        if (typeof rawBaseAvail === "object" && rawBaseAvail !== null) {
-            const v = rawBaseAvail.value ?? rawBaseAvail.base ?? "0";
-            const t = rawBaseAvail.type ?? "";
-            baseAvail = (t && !String(v).includes(t)) ? `${v}${t}` : String(v || "0");
-        } else {
-            baseAvail = String(rawBaseAvail || "0");
-        }
+        const baseAvail = services.systemDataModel.extractAvailabilityString(rawBaseAvail, "0");
 
         // 3. Base Essence
-        const rawEssence = baseItem.system?.essence;
-        const baseEssence = typeof rawEssence === "object" && rawEssence !== null
-            ? (Number(rawEssence.value) || 0)
-            : (Number(rawEssence) || 0);
+        const rawEssence = baseItem.system?.technology?.essence ?? baseItem.system?.essence;
+        const baseEssence = services.systemDataModel.extractModifiableNumber(rawEssence, 0);
 
         let totalCost = baseCost;
         let totalEssence = isVehicle ? 0 : baseEssence;
@@ -1857,31 +1830,14 @@ export class ItemBuilderApp extends HandlebarsApplicationMixin(ApplicationV2) {
         for (const mod of Object.values(state.changes || {})) {
             if (!mod) continue;
 
-            let rawModCost = mod.system?.technology?.cost ?? mod.system?.cost;
-            let modCost = 0;
-            if (typeof rawModCost === "object" && rawModCost !== null) {
-                modCost = Number(String(rawModCost.value ?? rawModCost.base ?? 0).replace(/,/g, '')) || 0;
-            } else {
-                modCost = Number(String(rawModCost ?? 0).replace(/,/g, '')) || 0;
-            }
-            totalCost += modCost;
+            const rawModCost = mod.system?.technology?.cost ?? mod.system?.cost;
+            totalCost += services.systemDataModel.extractModifiableNumber(rawModCost, 0);
 
-            let rawModAvail = mod.system?.technology?.availability ?? mod.system?.availability;
-            let modAvail = "0";
-            if (typeof rawModAvail === "object" && rawModAvail !== null) {
-                const v = rawModAvail.value ?? rawModAvail.base ?? "0";
-                const t = rawModAvail.type ?? "";
-                modAvail = (t && !String(v).includes(t)) ? `${v}${t}` : String(v || "0");
-            } else {
-                modAvail = String(rawModAvail || "0");
-            }
-            allAvails.push(modAvail);
+            const rawModAvail = mod.system?.technology?.availability ?? mod.system?.availability;
+            allAvails.push(services.systemDataModel.extractAvailabilityString(rawModAvail, "0"));
 
-            let rawModEssence = mod.system?.essence;
-            let modEssence = typeof rawModEssence === "object" && rawModEssence !== null
-                ? (Number(rawModEssence.value) || 0)
-                : (Number(rawModEssence) || 0);
-            totalEssence += modEssence;
+            const rawModEssence = mod.system?.technology?.essence ?? mod.system?.essence;
+            totalEssence += services.systemDataModel.extractModifiableNumber(rawModEssence, 0);
         }
 
         const combinedAvailability = game.sr5marketplace?.api?.marketplace?.combineAvailabilities(allAvails) ?? allAvails[0];
