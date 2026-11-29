@@ -198,15 +198,12 @@ export class PurchaseService {
             if (sourceItem) {
                 try {
                     const cloned = sourceItem.clone({ "system.technology.rating": effectiveRating }, { keepId: true });
-                    const clonedCost = typeof cloned.system.technology?.cost === "object" ? cloned.system.technology?.cost?.value : cloned.system.technology?.cost;
-                    const fallbackCost = typeof cloned.system?.cost === "object" ? cloned.system.cost.value : cloned.system?.cost;
-                    if (clonedCost !== undefined && !isNaN(Number(clonedCost)) && Number(clonedCost) > 0) {
-                        item.cost = Number(clonedCost);
-                    } else if (fallbackCost !== undefined && !isNaN(Number(fallbackCost)) && Number(fallbackCost) > 0) {
-                        item.cost = Number(fallbackCost);
+                    const clonedCost = systemDataModel.getCost(cloned);
+                    if (clonedCost > 0) {
+                        item.cost = clonedCost;
                     }
-                    item.availability = cloned.system.technology?.availability ?? cloned.system.availability ?? item.availability;
-                    item.essence = typeof cloned.system.essence === "object" ? (cloned.system.essence?.value ?? 0) : (cloned.system.essence ?? item.essence);
+                    item.availability = systemDataModel.getAvailability(cloned) || item.availability;
+                    item.essence = systemDataModel.getEssence(cloned) || item.essence;
                 } catch (err) {
                     console.warn("SR5 Marketplace | Failed to clone item for dynamic calculation on pending update:", err);
                 }

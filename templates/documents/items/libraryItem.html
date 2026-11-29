@@ -17,7 +17,7 @@
                 <span title="{{localize 'SR5Marketplace.UI.Karma'}}">{{#if this.system.karma}}{{this.system.karma}}{{else}}{{this.flags.sr5-marketplace.Karma}}{{/if}}</span>
                 <i class="fa-duotone fa-solid fa-circle-star" title="{{localize 'SR5Marketplace.UI.Karma'}}"></i>
             {{else}}
-                <span title="{{localize 'SR5Marketplace.UI.Nuyen'}}">{{formatNumber this.system.technology.cost}}</span>
+                <span title="{{localize 'SR5Marketplace.UI.Nuyen'}}">{{formatNumber (getTechnologyCost this)}}</span>
                 <i class="fa-duotone fa-solid fa-circle-yen" title="{{localize 'SR5Marketplace.UI.Nuyen'}}"></i>
             {{/if}}
         </div>
@@ -57,7 +57,7 @@
                 {{else if (eq this.type "echo")}}
                 {{else}}
                     <span class="item-stat-badge px-1.5 py-0.5 rounded" title="{{localize 'SR5Marketplace.Marketplace.system.avail.avail'}}">
-                        {{localize "SR5Marketplace.Marketplace.system.avail.avail"}}: {{formatAvail this.system.technology.availability}}
+                        {{localize "SR5Marketplace.Marketplace.system.avail.avail"}}: {{formatAvail (or this.system.technology.availability this.system.availability)}}
                     </span>
                     <span class="item-stat-badge px-1.5 py-0.5 rounded" title="{{localize 'SR5Marketplace.Marketplace.system.technology.rating'}}">
                         {{localize "SR5Marketplace.Marketplace.system.technology.rating"}}: {{formatVal this.system.technology.rating}}
@@ -67,7 +67,7 @@
             
             {{#if (or (eq this.type "bioware") (eq this.type "cyberware"))}}
                 <span class="item-stat-badge px-1.5 py-0.5 rounded" title="{{localize 'SR5Marketplace.UI.Essence'}}">
-                    {{localize "SR5Marketplace.UI.Essence"}}: {{this.system.essence}}
+                    {{localize "SR5Marketplace.UI.Essence"}}: {{getEssence this}}
                 </span>
             {{/if}}
         </div>

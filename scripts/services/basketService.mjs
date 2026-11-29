@@ -170,40 +170,18 @@ export class BasketService {
             const defaultRating = !isVehicle ? (item.system.technology?.rating ?? item.system.rating ?? 0) : 0;
             const effectiveRating = Math.max(1, Number(defaultRating) || 0);
 
-            let finalCost = 0;
-            if (isVehicle) {
-                finalCost = typeof item.system.cost === "object" && item.system.cost !== null ? (Number(item.system.cost.value) || 0) : (Number(item.system.cost) || 0);
-            } else if (item.system?.technology?.cost !== undefined) {
-                finalCost = typeof item.system.technology.cost === "object" && item.system.technology.cost !== null ? (Number(item.system.technology.cost.value) || 0) : (Number(item.system.technology.cost) || 0);
-            } else {
-                finalCost = typeof item.system?.cost === "object" && item.system.cost !== null ? (Number(item.system.cost.value) || 0) : (Number(item.system?.cost) || 0);
-            }
-
-            let finalAvailability = "0";
-            if (isVehicle) {
-                finalAvailability = typeof item.system.availability === "object" && item.system.availability !== null ? (item.system.availability.value ?? "0") : (item.system.availability ?? "0");
-            } else if (item.system?.technology?.availability !== undefined) {
-                finalAvailability = typeof item.system.technology.availability === "object" && item.system.technology.availability !== null ? (item.system.technology.availability.value ?? "0") : (item.system.technology.availability ?? "0");
-            } else {
-                finalAvailability = typeof item.system?.availability === "object" && item.system.availability !== null ? (item.system.availability.value ?? "0") : (item.system?.availability ?? "0");
-            }
-
-            let finalEssence = 0;
-            if (item.system?.essence !== undefined) {
-                finalEssence = typeof item.system.essence === "object" && item.system.essence !== null ? (Number(item.system.essence.value) || 0) : (Number(item.system.essence) || 0);
-            }
+            let finalCost = systemDataModel.getCost(item);
+            let finalAvailability = systemDataModel.getAvailability(item);
+            let finalEssence = systemDataModel.getEssence(item);
 
             try {
                 const cloned = item.clone({ "system.technology.rating": effectiveRating }, { keepId: true });
-                const clonedCost = typeof cloned.system.technology?.cost === "object" ? cloned.system.technology?.cost?.value : cloned.system.technology?.cost;
-                const fallbackCost = typeof cloned.system?.cost === "object" ? cloned.system.cost.value : cloned.system?.cost;
-                if (clonedCost !== undefined && !isNaN(Number(clonedCost)) && Number(clonedCost) > 0) {
-                    finalCost = Number(clonedCost);
-                } else if (fallbackCost !== undefined && !isNaN(Number(fallbackCost)) && Number(fallbackCost) > 0) {
-                    finalCost = Number(fallbackCost);
+                const clonedCost = systemDataModel.getCost(cloned);
+                if (clonedCost > 0) {
+                    finalCost = clonedCost;
                 }
-                finalAvailability = cloned.system.technology?.availability ?? cloned.system.availability ?? finalAvailability;
-                finalEssence = typeof cloned.system.essence === "object" ? (cloned.system.essence?.value ?? 0) : (cloned.system.essence ?? finalEssence);
+                finalAvailability = systemDataModel.getAvailability(cloned) || finalAvailability;
+                finalEssence = systemDataModel.getEssence(cloned) || finalEssence;
             } catch (err) {
                 console.warn("SR5 Marketplace | Failed to clone item for dynamic calculation on add:", err);
             }
@@ -432,17 +410,14 @@ export class BasketService {
 
                     const effectiveRating = Math.max(1, Number(value) || 0);
                     const cloned = sourceItem.clone({ "system.technology.rating": effectiveRating }, { keepId: true });
-                    const clonedCost = typeof cloned.system.technology?.cost === "object" ? cloned.system.technology?.cost?.value : cloned.system.technology?.cost;
-                    const fallbackCost = typeof cloned.system?.cost === "object" ? cloned.system.cost.value : cloned.system?.cost;
+                    const clonedCost = systemDataModel.getCost(cloned);
                     if (shopItem) {
                         targetItem.cost = shopItem.sellPrice.value;
-                    } else if (clonedCost !== undefined && !isNaN(Number(clonedCost)) && Number(clonedCost) > 0) {
-                        targetItem.cost = Number(clonedCost);
-                    } else if (fallbackCost !== undefined && !isNaN(Number(fallbackCost)) && Number(fallbackCost) > 0) {
-                        targetItem.cost = Number(fallbackCost);
+                    } else if (clonedCost > 0) {
+                        targetItem.cost = clonedCost;
                     }
-                    targetItem.availability = cloned.system.technology?.availability ?? cloned.system.availability ?? targetItem.availability;
-                    targetItem.essence = typeof cloned.system.essence === "object" ? (cloned.system.essence?.value ?? 0) : (cloned.system.essence ?? targetItem.essence);
+                    targetItem.availability = systemDataModel.getAvailability(cloned) || targetItem.availability;
+                    targetItem.essence = systemDataModel.getEssence(cloned) || targetItem.essence;
                 } catch (err) {
                     console.warn("SR5 Marketplace | Failed to clone item for dynamic calculation on update:", err);
                 }
@@ -469,7 +444,8 @@ export class BasketService {
         let totalNumeric = 0;
         let highestPriorityCode = "";
         for (const avail of availStrings) {
-            const match = String(avail).match(/^(\d+)?([A-Z])?$/i);
+            const availStr = systemDataModel.extractAvailabilityString(avail, "");
+            const match = availStr.match(/^(\d+)?([A-Z])?$/i);
             if (!match) continue;
             const numericPart = parseInt(match[1] || '0', 10);
             const codePart = (match[2] || "").toUpperCase();

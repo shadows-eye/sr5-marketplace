@@ -54,29 +54,32 @@ export class ItemPreviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
             itemData.uuid = item.uuid;
         }
 
-        // Normalize technology stats in case they are objects
+        // Normalize technology stats in case they are SR5 ModifiableField / AvailabilityField objects
         if (itemData.system?.technology) {
             if (typeof itemData.system.technology.cost === "object" && itemData.system.technology.cost !== null) {
-                itemData.system.technology.cost = itemData.system.technology.cost.value ?? itemData.system.technology.cost.base ?? 0;
+                itemData.system.technology.cost = services.systemDataModel.extractModifiableNumber(itemData.system.technology.cost, 0);
             }
             if (typeof itemData.system.technology.availability === "object" && itemData.system.technology.availability !== null) {
-                const availObj = itemData.system.technology.availability;
-                const v = availObj.value ?? availObj.base ?? "";
-                const t = availObj.type ?? "";
-                itemData.system.technology.availability = (t && !String(v).includes(t)) ? `${v}${t}` : (v || "0");
+                itemData.system.technology.availability = services.systemDataModel.extractAvailabilityString(itemData.system.technology.availability, "0");
             }
             if (typeof itemData.system.technology.rating === "object" && itemData.system.technology.rating !== null) {
-                itemData.system.technology.rating = itemData.system.technology.rating.value ?? itemData.system.technology.rating.base ?? 0;
+                itemData.system.technology.rating = services.systemDataModel.extractModifiableNumber(itemData.system.technology.rating, 0);
+            }
+            if (typeof itemData.system.technology.essence === "object" && itemData.system.technology.essence !== null) {
+                itemData.system.technology.essence = services.systemDataModel.extractModifiableNumber(itemData.system.technology.essence, 0);
+            }
+            if (itemData.system.essence === undefined && itemData.system.technology.essence !== undefined) {
+                itemData.system.essence = itemData.system.technology.essence;
             }
         }
         if (typeof itemData.system?.cost === "object" && itemData.system?.cost !== null) {
-            itemData.system.cost = itemData.system.cost.value ?? itemData.system.cost.base ?? 0;
+            itemData.system.cost = services.systemDataModel.extractModifiableNumber(itemData.system.cost, 0);
         }
         if (typeof itemData.system?.availability === "object" && itemData.system?.availability !== null) {
-            const availObj = itemData.system.availability;
-            const v = availObj.value ?? availObj.base ?? "";
-            const t = availObj.type ?? "";
-            itemData.system.availability = (t && !String(v).includes(t)) ? `${v}${t}` : (v || "0");
+            itemData.system.availability = services.systemDataModel.extractAvailabilityString(itemData.system.availability, "0");
+        }
+        if (typeof itemData.system?.essence === "object" && itemData.system?.essence !== null) {
+            itemData.system.essence = services.systemDataModel.extractModifiableNumber(itemData.system.essence, 0);
         }
 
         this.purchasingActor = await services.ActorSelectionService.getSelectedActor();
@@ -128,9 +131,9 @@ export class ItemPreviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
         if (this.customItemData) {
             const customData = foundry.utils.deepClone(this.customItemData);
             const totals = {
-                cost: typeof customData.system?.technology?.cost === "object" ? customData.system.technology.cost.value : (customData.system?.technology?.cost ?? customData.system?.cost ?? 0),
-                availability: typeof customData.system?.technology?.availability === "object" ? customData.system.technology.availability.value : (customData.system?.technology?.availability ?? customData.system?.availability ?? "0"),
-                essence: customData.system?.essence ?? 0
+                cost: services.systemDataModel.getCost(customData),
+                availability: services.systemDataModel.getAvailability(customData),
+                essence: services.systemDataModel.getEssence(customData)
             };
             await this.basketService.addCustomToBasket(customData, this.purchasingActor.uuid, totals);
         } else {

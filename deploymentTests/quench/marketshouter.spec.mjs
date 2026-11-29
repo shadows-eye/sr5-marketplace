@@ -243,6 +243,74 @@ export function registerMarketShouterBatch(quench) {
                     assert.isFalse(container?.classList.contains("is-expanded"), "Hover-only expanded bar must collapse after structural re-render when pointer is no longer hovering");
                 });
             });
+
+            describe("SR5 0.38+ ModifiableField Cost & Availability Rendering", () => {
+                it("renders numeric prices and availability strings without [object Object]", async () => {
+                    assert.isOk(shouter?.rendered, "MarketShouter should be rendered");
+                    const sdm = game.sr5marketplace?.api?.systemDataModel;
+                    const mockItems = [
+                        {
+                            uuid: "Compendium.test.Item.aresDevice",
+                            name: "Ares Echo Unlimited",
+                            type: "device",
+                            system: {
+                                technology: {
+                                    cost: { base: 1200, value: 0, changes: [] },
+                                    availability: { base: 8, value: 8, restriction: "restricted", label: "8E", changes: [] }
+                                }
+                            }
+                        },
+                        {
+                            uuid: "Compendium.test.Item.aresWeapon",
+                            name: "Ares Predator V",
+                            type: "weapon",
+                            system: {
+                                technology: {
+                                    cost: { base: 500, value: 750, changes: [{ type: "add", value: 250 }] },
+                                    availability: { base: 5, value: 7, restriction: "restricted", label: "7R", changes: [{ type: "add", value: 2 }] }
+                                }
+                            }
+                        },
+                        {
+                            uuid: "Compendium.test.Actor.aresVehicle",
+                            name: "Ares Roadmaster",
+                            type: "vehicle",
+                            system: {
+                                cost: 45000,
+                                availability: { base: 10, value: 10, restriction: "restricted", label: "10R", changes: [] }
+                            }
+                        }
+                    ];
+
+                    if (sdm) {
+                        assert.equal(sdm.getCost(mockItems[0]), 1200, "Unprepared compendium ModifiableField should fall back to base");
+                        assert.equal(sdm.getCost(mockItems[1]), 750, "Modified ModifiableField should prefer value");
+                        assert.equal(sdm.getCost(mockItems[2]), 45000, "Vehicle numeric cost should be read accurately");
+                        assert.equal(sdm.getAvailability(mockItems[0]), "8E", "Localized AvailabilityField label should be preserved");
+                        assert.equal(sdm.getAvailability(mockItems[2]), "10R", "Vehicle AvailabilityField label should be preserved");
+                    }
+
+                    const prevSearchable = shouter.searchableItems;
+                    shouter.searchableItems = mockItems;
+                    try {
+                        const searchInput = shouter.element.querySelector(".marketshouter-search");
+                        searchInput.value = "ares";
+                        searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+                        const priceTexts = Array.from(shouter.element.querySelectorAll(".marketshouter-result-item .item-price"))
+                            .map((el) => el.textContent.trim());
+                        assert.include(priceTexts, "1200 ¥", "Device price should render numeric nuyen");
+                        assert.include(priceTexts, "750 ¥", "Weapon price should render numeric nuyen");
+                        assert.include(priceTexts, "45000 ¥", "Vehicle price should render numeric nuyen");
+                        assert.isFalse(
+                            priceTexts.some((t) => t.includes("[object Object]")),
+                            "Search results must never display [object Object]"
+                        );
+                    } finally {
+                        shouter.searchableItems = prevSearchable;
+                    }
+                });
+            });
         },
         { displayName: "SR5 Marketplace: MarketShouter Stability" }
     );

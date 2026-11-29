@@ -33,18 +33,18 @@ export const registerBasicHelpers = () => {
         return accum;
     });
     Handlebars.registerHelper('getTechnologyCost', function (item) {
-        return item?.system?.technology?.cost || 0;  // Fallback to 0 if not found
+        return services.systemDataModel.getCost(item);
     });
     Handlebars.registerHelper('getKarma', function (item) {
-        return item?.system?.karma || item?.flags?.["sr5-marketplace"]?.karma || 0;  // Fallback to 0 if not found
+        return services.systemDataModel.getKarma(item) || item?.flags?.["sr5-marketplace"]?.karma || 0;
     });
 
     Handlebars.registerHelper('getAvailability', function (item) {
-        return item?.system?.technology?.availability || "Unknown";
+        return services.systemDataModel.getAvailability(item) || "Unknown";
     });
 
     Handlebars.registerHelper('getEssence', function (item) {
-        return item?.system?.essence || 0;
+        return services.systemDataModel.getEssence(item);
     });
     Handlebars.registerHelper('getField', function (item, field) {
         return item?.system?.[field] || "";
@@ -169,7 +169,7 @@ export const registerBasicHelpers = () => {
     });
     Handlebars.registerHelper('formatNumber', function (num) {
         if (num !== null && typeof num === 'object') {
-            num = num.value ?? num.base ?? 0;
+            num = services.systemDataModel.extractModifiableNumber(num, 0);
         }
         const val = Number(num);
         if (Number.isNaN(val)) return (num !== null && typeof num === 'object') ? "" : (num ?? "");
@@ -182,29 +182,17 @@ export const registerBasicHelpers = () => {
     Handlebars.registerHelper('statVal', function (statObj) {
         if (statObj === undefined || statObj === null) return 0;
         if (typeof statObj !== 'object') return statObj;
-        if (statObj.value !== undefined) {
-            const val = Number(statObj.value);
-            if (!Number.isNaN(val)) return val;
-            return statObj.value;
-        }
-        return statObj.base !== undefined ? statObj.base : 0;
+        return services.systemDataModel.extractModifiableNumber(statObj, 0);
     });
     Handlebars.registerHelper('formatAvail', function (avail) {
-        if (avail === undefined || avail === null) return "";
-        if (typeof avail === 'object') {
-            const val = avail.value ?? avail.base ?? "";
-            const type = (avail.type && typeof avail.type === 'string') ? avail.type : "";
-            if (type && typeof val === 'number') return `${val}${type}`;
-            if (type && typeof val === 'string' && !val.includes(type)) return `${val}${type}`;
-            return String(val || "");
-        }
-        return String(avail);
+        return services.systemDataModel.extractAvailabilityString(avail, "");
     });
     Handlebars.registerHelper('formatVal', function (val) {
         if (val === undefined || val === null) return "";
         if (typeof val === 'object') {
-            if (val.value !== undefined) return val.value;
-            if (val.base !== undefined) return val.base;
+            if ("value" in val || "base" in val) {
+                return services.systemDataModel.extractModifiableNumber(val, "");
+            }
             return "";
         }
         return val;

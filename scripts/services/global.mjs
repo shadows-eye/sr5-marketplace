@@ -1,4 +1,5 @@
 import ItemDataServices from './ItemDataServices.mjs';
+import { systemDataModel } from './systemDataModel.mjs';
 export default class GlobalHelper {
     constructor() {
         this.settingKey = "reviewRequests";
@@ -147,10 +148,11 @@ export class BasketHelper {
 
             const priorityMapping = { "": 0, "E": 1, "R": 2, "F": 3, "V": 3 }; // Define priority levels
             const rating = basketItem.selectedRating || 1;
-            const baseAvailability = parseInt(item.system.technology?.availability) || 0;
+            const availStr = systemDataModel.getAvailability(item);
+            const baseAvailability = parseInt(availStr, 10) || 0;
 
             // Extract and normalize the text part
-            let textPart = item.system.technology?.availability?.replace(/^\d+/, '').trim() || "";
+            const textPart = availStr.replace(/^\d+/, '').trim();
             const normalizedText = textPart.toUpperCase();
             const priority = priorityMapping[normalizedText] || 0;
 

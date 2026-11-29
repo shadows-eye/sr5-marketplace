@@ -683,9 +683,13 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         } else {
             resultsList.innerHTML = displayItems.map(item => {
                 const img = services.itemDataServices.getRepresentativeImage(item);
-                const cost = item.system?.technology?.cost ?? item.system?.karma ?? "";
                 const isKarma = item.system?.karma !== undefined && item.system?.karma !== null;
-                const costDisplay = cost ? `${cost} ${isKarma ? "Karma" : "¥"}` : "";
+                const numericCost = isKarma
+                    ? services.systemDataModel.getKarma(item)
+                    : services.systemDataModel.getCost(item);
+                const costDisplay = numericCost > 0
+                    ? `${numericCost} ${isKarma ? "Karma" : "¥"}`
+                    : "";
 
                 // Format type beautifully
                 const formattedType = item.type.charAt(0).toUpperCase() + item.type.slice(1).replace(/_/g, " ");

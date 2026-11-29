@@ -1,4 +1,5 @@
 import { MODULE_ID } from "../lib/constants.mjs";
+import { systemDataModel } from "./systemDataModel.mjs";
 
 export const CREDSTICK_TYPES = {
     standard: { key: "standard", labelKey: "SR5Marketplace.Marketplace.Credstick.Types.standard", rating: 1, cost: 5, avail: "0", max: 5000, color: "#888888" },
@@ -28,6 +29,51 @@ export class CredstickService {
     }
 
     /**
+     * Populates updateData with schema-compatible rating, cost, and availability fields for a credstick preset.
+     * @private
+     */
+    static _applyPresetFields(item, preset, updateData) {
+        if (!item?.system) return;
+        const parsedAvail = systemDataModel.parseAvailability(preset.avail);
+        if (item.system.technology) {
+            updateData["system.technology.rating"] = preset.rating;
+            if (typeof item.system.technology.cost === "object" && item.system.technology.cost !== null) {
+                updateData["system.technology.cost.base"] = preset.cost;
+                updateData["system.technology.cost.value"] = preset.cost;
+            } else {
+                updateData["system.technology.cost"] = preset.cost;
+            }
+            if (typeof item.system.technology.availability === "object" && item.system.technology.availability !== null) {
+                updateData["system.technology.availability.base"] = parsedAvail.base;
+                updateData["system.technology.availability.value"] = parsedAvail.value;
+                updateData["system.technology.availability.restriction"] = parsedAvail.restriction;
+                updateData["system.technology.availability.label"] = parsedAvail.label;
+            } else {
+                updateData["system.technology.availability"] = preset.avail;
+            }
+        }
+        if ("rating" in item.system) updateData["system.rating"] = preset.rating;
+        if ("cost" in item.system) {
+            if (typeof item.system.cost === "object" && item.system.cost !== null) {
+                updateData["system.cost.base"] = preset.cost;
+                updateData["system.cost.value"] = preset.cost;
+            } else {
+                updateData["system.cost"] = preset.cost;
+            }
+        }
+        if ("availability" in item.system) {
+            if (typeof item.system.availability === "object" && item.system.availability !== null) {
+                updateData["system.availability.base"] = parsedAvail.base;
+                updateData["system.availability.value"] = parsedAvail.value;
+                updateData["system.availability.restriction"] = parsedAvail.restriction;
+                updateData["system.availability.label"] = parsedAvail.label;
+            } else {
+                updateData["system.availability"] = preset.avail;
+            }
+        }
+    }
+
+    /**
      * Ensures an item has credstick configuration flags initialized when opened.
      * ONLY touches items that are actually credsticks!
      * @param {Item} item 
@@ -42,7 +88,7 @@ export class CredstickService {
         if (!flags || flags.credstick === undefined) {
             const typeKey = this._inferTypeFromName(item.name) || "standard";
             const preset = CREDSTICK_TYPES[typeKey] || CREDSTICK_TYPES.standard;
-            const currentValue = item.system?.technology?.cost ?? item.system?.cost ?? 0;
+            const currentValue = systemDataModel.getCost(item);
             
             const updateData = {
                 [`flags.${MODULE_ID}`]: {
@@ -53,16 +99,7 @@ export class CredstickService {
                 }
             };
 
-            if (item.system) {
-                if (item.system.technology) {
-                    updateData["system.technology.rating"] = preset.rating;
-                    updateData["system.technology.cost"] = preset.cost;
-                    updateData["system.technology.availability"] = preset.avail;
-                }
-                if ("rating" in item.system) updateData["system.rating"] = preset.rating;
-                if ("cost" in item.system) updateData["system.cost"] = preset.cost;
-                if ("availability" in item.system) updateData["system.availability"] = preset.avail;
-            }
+            this._applyPresetFields(item, preset, updateData);
 
             return await item.update(updateData);
         }
@@ -84,7 +121,8 @@ export class CredstickService {
 
         let currentValue = flags.currentValue;
         if (currentValue === undefined) {
-            currentValue = item.system?.technology?.cost ?? item.system?.cost ?? item.system?.nuyen ?? item.system?.value ?? 0;
+            currentValue = systemDataModel.getCost(item)
+                || systemDataModel.extractModifiableNumber(item.system?.nuyen ?? item.system?.value, 0);
         }
 
         const maxValue = flags.maxValue ?? preset.max;
@@ -155,14 +193,7 @@ export class CredstickService {
 
         // If credstick is active, automatically sync system technology rating, cost, and availability to preset values
         if (newCredstick && item.system) {
-            if (item.system.technology) {
-                updateData["system.technology.rating"] = preset.rating;
-                updateData["system.technology.cost"] = preset.cost;
-                updateData["system.technology.availability"] = preset.avail;
-            }
-            if ("rating" in item.system) updateData["system.rating"] = preset.rating;
-            if ("cost" in item.system) updateData["system.cost"] = preset.cost;
-            if ("availability" in item.system) updateData["system.availability"] = preset.avail;
+            this._applyPresetFields(item, preset, updateData);
         }
 
         return await item.update(updateData);
