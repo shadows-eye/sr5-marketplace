@@ -18,11 +18,18 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this.currentShopActorUuid = null;
         this.searchableItems = null;
         this._sidebarObserver = null;
-        this._bottomLeftObserver = null;
+        this._bottomLeftResizeObserver = null;
+        this._bottomLeftAttrObserver = null;
+        this._bottomLeftMountObserver = null;
+        this._observedBottomLeftTargets = new Set();
+        this._windowClassObservers = new Map();
+        this._positionRafId = null;
+        this._readyRafId = null;
+        this._lastAppliedPosition = null;
         this._refreshTimer = null;
         this._refreshForce = false;
         this._lastRenderedStateKey = null;
-        this._onWindowResize = () => this.updatePosition();
+        this._onWindowResize = () => this.schedulePositionUpdate();
     }
 
     /** @override */
@@ -262,6 +269,10 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
         this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
 
+        const initialPositionStyle = this._buildInitialContainerStyle(
+            this._computePositionStyles(positionClass)
+        );
+
         return {
             itemCount,
             shopActorImg,
@@ -270,7 +281,8 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             pendingCount,
             showItemBuilder,
             customButtons,
-            positionClass
+            positionClass,
+            initialPositionStyle
         };
     }
 
@@ -287,40 +299,16 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
         if (!container || !searchInput || !resultsPanel) return;
 
-        // Dynamic positioning calculation and observers
-        if (this._sidebarObserver) {
-            this._sidebarObserver.disconnect();
-            this._sidebarObserver = null;
-        }
-        if (this._bottomLeftObserver) {
-            this._bottomLeftObserver.disconnect();
-            this._bottomLeftObserver = null;
-        }
-        window.removeEventListener("resize", this._onWindowResize);
-
+        // Clean up prior observers/frames, apply exact position synchronously, then enable smooth post-mount transitions
+        this._teardownPositionObservers();
         this.updatePosition();
+        this._readyRafId = requestAnimationFrame(() => {
+            this._readyRafId = null;
+            container.classList.add("is-positioned");
+        });
 
         const position = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
-        if (position === "top-right") {
-            const sidebar = document.getElementById("sidebar");
-            if (sidebar) {
-                this._sidebarObserver = new ResizeObserver(() => {
-                    this.updatePosition();
-                });
-                this._sidebarObserver.observe(sidebar);
-            }
-        } else if (position === "bottom-left") {
-            window.addEventListener("resize", this._onWindowResize);
-            this._bottomLeftObserver = new MutationObserver(() => {
-                this.updatePosition();
-            });
-            this._bottomLeftObserver.observe(document.body, {
-                childList: true,
-                subtree: true,
-                attributes: true,
-                attributeFilter: ["class", "style"]
-            });
-        }
+        this._setupPositionObservers(position);
 
         // Add action button listeners
         const buttons = this.element.querySelectorAll(".marketshouter-icon-btn");
@@ -560,89 +548,257 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         return null;
     }
 
-    /**
-     * Dynamically calculates and updates the position of the marketshouter capsule bar
-     * to prevent it from covering the Foundry sidebar when open or collapsed.
-     */
-    updatePosition() {
-        if (!this.element) return;
-        const container = this.element.querySelector(".marketshouter-container");
-        if (!container) return;
-
-        const position = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+    _computePositionStyles(position) {
         const hasOpenWindow = !!document.querySelector(
             "#inGameMarketplace:not(.minimized), #itemBuilder:not(.minimized), .itemBuilder:not(.minimized), .sr5-marketplace:not(.marketshouter-app):not(.minimized)"
         );
 
-        if (hasOpenWindow) {
-            this.element.style.zIndex = "25";
-            container.style.zIndex = "25";
-        } else {
-            container.style.zIndex = "";
-        }
+        const base = {
+            appZIndex: hasOpenWindow ? "25" : (position === "bottom-left" ? "105" : "1000"),
+            containerZIndex: hasOpenWindow ? "25" : "",
+            top: "",
+            right: "",
+            bottom: "",
+            left: ""
+        };
 
         if (position === "top-right") {
-            if (!hasOpenWindow) this.element.style.zIndex = "1000";
-            container.style.left = "";
-            container.style.bottom = "";
-            container.style.top = "";
             const sidebar = document.getElementById("sidebar");
             if (sidebar) {
                 const sidebarWidth = sidebar.offsetWidth || 0;
-                container.style.right = `${sidebarWidth + 8}px`;
+                base.right = `${sidebarWidth + 8}px`;
             } else {
                 const sidebarCollapsed = ui.sidebar?.collapsed ?? true;
-                if (sidebarCollapsed) {
-                    container.style.right = "40px"; // Default fallback (32px sidebar + 8px gap)
-                } else {
-                    container.style.right = "308px"; // Default fallback (300px sidebar + 8px gap)
-                }
+                base.right = sidebarCollapsed ? "40px" : "308px";
             }
-            return;
+            return base;
         }
 
         if (position === "top-center") {
-            if (!hasOpenWindow) this.element.style.zIndex = "1000";
-            container.style.right = "";
-            container.style.left = "";
-            container.style.bottom = "";
-            container.style.top = "";
-            return;
+            return base;
         }
 
         if (position === "bottom-left") {
-            if (!hasOpenWindow) this.element.style.zIndex = "105";
-            container.style.right = "";
-            container.style.top = "";
-
             const shadowsHud = document.getElementById("shadows-hud-root");
             if (shadowsHud && !shadowsHud.classList.contains("hidden")) {
                 const hudRect = shadowsHud.getBoundingClientRect();
                 if (hudRect.height > 0) {
-                    // Position cleanly 8px above the top of Shadows HUD
                     const bottomGap = window.innerHeight - hudRect.top + 8;
-                    container.style.bottom = `${Math.round(bottomGap)}px`;
-                    container.style.left = `${Math.round(hudRect.left)}px`;
-                    return;
+                    base.bottom = `${Math.round(bottomGap)}px`;
+                    base.left = `${Math.round(hudRect.left)}px`;
+                    return base;
                 }
             }
 
-            // Fallback to native Foundry player list / latency bar
             const players = document.getElementById("players");
             if (players && players.style.display !== "none") {
                 const playersRect = players.getBoundingClientRect();
                 if (playersRect.height > 0 && playersRect.top < window.innerHeight) {
                     const bottomGap = window.innerHeight - playersRect.top + 8;
-                    container.style.bottom = `${Math.round(bottomGap)}px`;
-                    container.style.left = `${Math.round(playersRect.left)}px`;
-                    return;
+                    base.bottom = `${Math.round(bottomGap)}px`;
+                    base.left = `${Math.round(playersRect.left)}px`;
+                    return base;
                 }
             }
 
-            // Default fallback for bottom-left if no element detected
-            container.style.bottom = "55px";
-            container.style.left = "15px";
+            base.bottom = "55px";
+            base.left = "15px";
         }
+
+        return base;
+    }
+
+    _buildInitialContainerStyle(styles) {
+        const decls = [];
+        if (styles.containerZIndex) decls.push(`z-index: ${styles.containerZIndex}`);
+        if (styles.top) decls.push(`top: ${styles.top}`);
+        if (styles.right) decls.push(`right: ${styles.right}`);
+        if (styles.bottom) decls.push(`bottom: ${styles.bottom}`);
+        if (styles.left) decls.push(`left: ${styles.left}`);
+        return decls.length ? `${decls.join("; ")};` : "";
+    }
+
+    _setStyleIfChanged(el, prop, value) {
+        if (!el) return false;
+        const normalized = value ?? "";
+        if (el.style[prop] === normalized) return false;
+        el.style[prop] = normalized;
+        return true;
+    }
+
+    /**
+     * Coalesces position recalculations to once per animation frame.
+     */
+    schedulePositionUpdate() {
+        if (this._positionRafId != null) return;
+        this._positionRafId = requestAnimationFrame(() => {
+            this._positionRafId = null;
+            this.updatePosition();
+        });
+    }
+
+    _syncBottomLeftTargets() {
+        const nextTargets = [
+            document.getElementById("shadows-hud-root"),
+            document.getElementById("players")
+        ].filter(Boolean);
+
+        // Remove stale targets
+        for (const prev of Array.from(this._observedBottomLeftTargets)) {
+            if (!nextTargets.includes(prev)) {
+                this._bottomLeftResizeObserver?.unobserve(prev);
+                this._observedBottomLeftTargets.delete(prev);
+            }
+        }
+
+        // Observe newly mounted targets (only non-subtree attributes + resize, never MarketShouter itself)
+        for (const target of nextTargets) {
+            if (this._observedBottomLeftTargets.has(target)) continue;
+            this._observedBottomLeftTargets.add(target);
+            this._bottomLeftResizeObserver?.observe(target);
+            this._bottomLeftAttrObserver?.observe(target, {
+                attributes: true,
+                attributeFilter: ["class", "style"],
+                subtree: false
+            });
+        }
+    }
+
+    _setupPositionObservers(position) {
+        if (position === "top-right") {
+            const sidebar = document.getElementById("sidebar");
+            if (sidebar) {
+                this._sidebarObserver = new ResizeObserver(() => {
+                    this.schedulePositionUpdate();
+                });
+                this._sidebarObserver.observe(sidebar);
+            }
+            return;
+        }
+
+        if (position === "bottom-left") {
+            window.addEventListener("resize", this._onWindowResize);
+            this._bottomLeftResizeObserver = new ResizeObserver(() => {
+                this.schedulePositionUpdate();
+            });
+            this._bottomLeftAttrObserver = new MutationObserver((records) => {
+                for (const rec of records) {
+                    if (this.element?.contains(rec.target)) continue;
+                    this.schedulePositionUpdate();
+                    break;
+                }
+            });
+            this._syncBottomLeftTargets();
+
+            this._bottomLeftMountObserver = new MutationObserver((records) => {
+                for (const rec of records) {
+                    if (this.element?.contains(rec.target)) continue;
+                    const nodes = [...(rec.addedNodes || []), ...(rec.removedNodes || [])];
+                    const touchedTarget = nodes.some((node) =>
+                        node?.id === "shadows-hud-root"
+                        || node?.id === "players"
+                        || Boolean(node?.querySelector?.("#shadows-hud-root, #players"))
+                    );
+                    if (touchedTarget) {
+                        this._syncBottomLeftTargets();
+                        this.schedulePositionUpdate();
+                        break;
+                    }
+                }
+            });
+            if (document.body) {
+                this._bottomLeftMountObserver.observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                    attributes: false
+                });
+            }
+        }
+    }
+
+    _teardownPositionObservers() {
+        if (this._positionRafId != null) {
+            cancelAnimationFrame(this._positionRafId);
+            this._positionRafId = null;
+        }
+        if (this._readyRafId != null) {
+            cancelAnimationFrame(this._readyRafId);
+            this._readyRafId = null;
+        }
+        if (this._sidebarObserver) {
+            this._sidebarObserver.disconnect();
+            this._sidebarObserver = null;
+        }
+        if (this._bottomLeftResizeObserver) {
+            this._bottomLeftResizeObserver.disconnect();
+            this._bottomLeftResizeObserver = null;
+        }
+        if (this._bottomLeftAttrObserver) {
+            this._bottomLeftAttrObserver.disconnect();
+            this._bottomLeftAttrObserver = null;
+        }
+        if (this._bottomLeftMountObserver) {
+            this._bottomLeftMountObserver.disconnect();
+            this._bottomLeftMountObserver = null;
+        }
+        this._observedBottomLeftTargets.clear();
+        window.removeEventListener("resize", this._onWindowResize);
+    }
+
+    /**
+     * Observes a Marketplace or ItemBuilder window element's class list for minimize/maximize state changes.
+     * @param {string} appId
+     * @param {HTMLElement} element
+     */
+    observeWindowElement(appId, element) {
+        if (!appId || !element || this.element?.contains(element)) return;
+        this.unobserveWindowElement(appId);
+        const observer = new MutationObserver(() => {
+            this.schedulePositionUpdate();
+        });
+        observer.observe(element, {
+            attributes: true,
+            attributeFilter: ["class"],
+            subtree: false
+        });
+        this._windowClassObservers.set(appId, observer);
+    }
+
+    /**
+     * Stops observing a tracked application window element.
+     * @param {string} appId
+     */
+    unobserveWindowElement(appId) {
+        const existing = this._windowClassObservers.get(appId);
+        if (existing) {
+            existing.disconnect();
+            this._windowClassObservers.delete(appId);
+        }
+    }
+
+    /**
+     * Dynamically calculates and updates the position of the marketshouter capsule bar
+     * idempotently (skipping style mutations when computed layout and z-index are unchanged).
+     * @returns {boolean} True if any DOM style property changed.
+     */
+    updatePosition() {
+        if (!this.element) return false;
+        const container = this.element.querySelector(".marketshouter-container");
+        if (!container) return false;
+
+        const position = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+        const next = this._computePositionStyles(position);
+
+        let didMutate = false;
+        didMutate = this._setStyleIfChanged(this.element, "zIndex", next.appZIndex) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "zIndex", next.containerZIndex) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "top", next.top) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "right", next.right) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "bottom", next.bottom) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "left", next.left) || didMutate;
+
+        this._lastAppliedPosition = next;
+        return didMutate;
     }
 
     /** @override */
@@ -655,15 +811,10 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         if (this._globalClickListener) {
             document.removeEventListener("click", this._globalClickListener);
         }
-        if (this._sidebarObserver) {
-            this._sidebarObserver.disconnect();
-            this._sidebarObserver = null;
+        this._teardownPositionObservers();
+        for (const appId of Array.from(this._windowClassObservers.keys())) {
+            this.unobserveWindowElement(appId);
         }
-        if (this._bottomLeftObserver) {
-            this._bottomLeftObserver.disconnect();
-            this._bottomLeftObserver = null;
-        }
-        window.removeEventListener("resize", this._onWindowResize);
         return super.close(options);
     }
 

@@ -1132,7 +1132,9 @@ for (const tokenHook of ["createToken", "deleteToken"]) {
 Hooks.on("collapseSidebar", (sidebar, collapsed) => {
     const shouter = foundry.applications.instances.get("marketshouter");
     if (shouter) {
-        if (typeof shouter.updatePosition === "function") {
+        if (typeof shouter.schedulePositionUpdate === "function") {
+            shouter.schedulePositionUpdate();
+        } else if (typeof shouter.updatePosition === "function") {
             shouter.updatePosition();
         } else {
             shouter.render();
@@ -1143,24 +1145,55 @@ Hooks.on("collapseSidebar", (sidebar, collapsed) => {
 /**
  * Reactively adjust MarketShouter z-index when Marketplace or ItemBuilder windows open or close.
  */
+const isTrackedMarketplaceWindow = (app) =>
+    Boolean(
+        app
+        && app.id !== "marketshouter"
+        && (app.id === "inGameMarketplace" || app.id === "itemBuilder" || app.element?.classList?.contains("sr5-marketplace"))
+    );
+
 const refreshMarketShouterPosition = () => {
     const shouter = foundry.applications.instances.get("marketshouter");
-    if (shouter && shouter.rendered && typeof shouter.updatePosition === "function") {
-        shouter.updatePosition();
+    if (shouter && shouter.rendered) {
+        if (typeof shouter.schedulePositionUpdate === "function") {
+            shouter.schedulePositionUpdate();
+        } else if (typeof shouter.updatePosition === "function") {
+            shouter.updatePosition();
+        }
     }
 };
 
-Hooks.on("renderInGameMarketplace", refreshMarketShouterPosition);
-Hooks.on("closeInGameMarketplace", refreshMarketShouterPosition);
-Hooks.on("renderItemBuilderApp", refreshMarketShouterPosition);
-Hooks.on("closeItemBuilderApp", refreshMarketShouterPosition);
+Hooks.on("renderInGameMarketplace", (app) => {
+    const shouter = foundry.applications.instances.get("marketshouter");
+    if (app?.element) shouter?.observeWindowElement?.(app.id || "inGameMarketplace", app.element);
+    refreshMarketShouterPosition();
+});
+Hooks.on("closeInGameMarketplace", (app) => {
+    const shouter = foundry.applications.instances.get("marketshouter");
+    shouter?.unobserveWindowElement?.(app?.id || "inGameMarketplace");
+    refreshMarketShouterPosition();
+});
+Hooks.on("renderItemBuilderApp", (app) => {
+    const shouter = foundry.applications.instances.get("marketshouter");
+    if (app?.element) shouter?.observeWindowElement?.(app.id || "itemBuilder", app.element);
+    refreshMarketShouterPosition();
+});
+Hooks.on("closeItemBuilderApp", (app) => {
+    const shouter = foundry.applications.instances.get("marketshouter");
+    shouter?.unobserveWindowElement?.(app?.id || "itemBuilder");
+    refreshMarketShouterPosition();
+});
 Hooks.on("renderApplicationV2", (app) => {
-    if (app?.id === "inGameMarketplace" || app?.id === "itemBuilder") {
+    if (isTrackedMarketplaceWindow(app)) {
+        const shouter = foundry.applications.instances.get("marketshouter");
+        if (app.element) shouter?.observeWindowElement?.(app.id, app.element);
         refreshMarketShouterPosition();
     }
 });
 Hooks.on("closeApplicationV2", (app) => {
-    if (app?.id === "inGameMarketplace" || app?.id === "itemBuilder") {
+    if (isTrackedMarketplaceWindow(app)) {
+        const shouter = foundry.applications.instances.get("marketshouter");
+        shouter?.unobserveWindowElement?.(app.id);
         refreshMarketShouterPosition();
     }
 });

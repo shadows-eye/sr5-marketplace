@@ -29,9 +29,14 @@
     /* Re-enable pointer events for the container */
     z-index: 1000;
     font-family: 'Outfit', 'Inter', 'Roboto', sans-serif;
-    transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
     padding: 10px 14px;
     margin: -10px -14px;
+}
+
+.marketshouter-container.is-positioned {
+    transition: right 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+                left 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+                bottom 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* Default / Top Right */
