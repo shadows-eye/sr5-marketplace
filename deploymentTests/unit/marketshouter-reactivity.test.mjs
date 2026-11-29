@@ -127,5 +127,33 @@ test("Slice 3: rapid bursts coalesce and skip re-renders when visible state is u
     await wait(50);
     assert.equal(shouter.renderCount, 3, "Factory presence change must trigger render");
 
+    // Genuine pendingCount change (GM) triggers render
+    game.user.isGM = true;
+    let pending = 2;
+    game.sr5marketplace.api.marketplace.getPendingRequestCount = () => pending;
+    shouter.scheduleRefresh({ delayMs: 20 });
+    await wait(50);
+    assert.equal(shouter.renderCount, 4, "GM pending count change must trigger render");
+
+    // Genuine custom button visibility change triggers render
+    let showBtn = true;
+    MarketShouterApp.registeredButtons.set("test-btn", { id: "test-btn", title: "Test", visible: () => showBtn });
+    shouter.scheduleRefresh({ delayMs: 20 });
+    await wait(50);
+    assert.equal(shouter.renderCount, 5, "Custom button visibility addition must trigger render");
+    showBtn = false;
+    shouter.scheduleRefresh({ delayMs: 20 });
+    await wait(50);
+    assert.equal(shouter.renderCount, 6, "Custom button hiding must trigger render");
+    MarketShouterApp.registeredButtons.delete("test-btn");
+
+    // Genuine shop region entry triggers render
+    const controlledDoc = { id: "tok-c" };
+    canvas.tokens.controlled = [{ document: controlledDoc }];
+    canvas.scene.regions = [{ flags: { "sr5-marketplace": { shopActorUuid: "Actor.shop2" } }, tokens: new Set([controlledDoc]) }];
+    shouter.scheduleRefresh({ delayMs: 20 });
+    await wait(50);
+    assert.equal(shouter.renderCount, 7, "Entering shop region must trigger render");
+
     await shouter.close();
 });

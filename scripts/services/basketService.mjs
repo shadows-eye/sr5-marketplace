@@ -25,6 +25,10 @@ export class BasketService {
             orderReviewItems: []
         };
     }
+    _resolveUser(userId = null) {
+        return userId ? game.users?.get?.(userId) : game.user;
+    }
+
     /**
      * Gets the entire basket state for a given user, merged with defaults.
      * If no userId is provided, it defaults to the current game user.
@@ -34,7 +38,7 @@ export class BasketService {
      * @returns {Promise<object>}
      */
     async getBasket(userId = null, { readOnly = false } = {}) {
-        const user = userId ? game.users.get(userId) : game.user;
+        const user = this._resolveUser(userId);
         if (!user) return this._getDefaultBasketState();
 
         const savedBasket = await user.getFlag(MODULE_ID, FLAGKEY_Basket) || {};
@@ -74,7 +78,7 @@ export class BasketService {
      * @returns {number}
      */
     getBasketItemCount(userId = null) {
-        const user = userId ? game.users?.get?.(userId) : game.user;
+        const user = this._resolveUser(userId);
         if (!user || typeof user.getFlag !== "function") return 0;
         const savedBasket = user.getFlag(MODULE_ID, FLAGKEY_Basket);
         return Array.isArray(savedBasket?.shoppingCartItems) ? savedBasket.shoppingCartItems.length : 0;

@@ -22,7 +22,6 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this._refreshTimer = null;
         this._refreshForce = false;
         this._lastRenderedStateKey = null;
-        this._lastRenderedState = null;
         this._onWindowResize = () => this.updatePosition();
     }
 
@@ -241,7 +240,6 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         // Detect shop actor context from selected token
         let shopActorImg = null;
         let shopActorName = null;
-        const prevShopActorUuid = this.currentShopActorUuid;
         if (shopActorUuid) {
             try {
                 const shopActor = await fromUuid(shopActorUuid);
@@ -250,11 +248,9 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
                     shopActorName = shopActor.name;
                     this.currentShopActorUuid = shopActorUuid;
 
-                    // Pre-cache shop items when entering a shop or before cache is populated
-                    if (prevShopActorUuid !== shopActorUuid || this.searchableItems === null) {
-                        const shopData = await services.itemDataServices.getShopItems(shopActorUuid);
-                        this.searchableItems = shopData?.filteredItems?.items || [];
-                    }
+                    // Pre-cache shop items
+                    const shopData = await services.itemDataServices.getShopItems(shopActorUuid);
+                    this.searchableItems = shopData?.filteredItems?.items || [];
                 }
             } catch (err) {
                 console.error("Marketplace | Failed to fetch shop actor data for MarketShouter:", err);
@@ -264,7 +260,6 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             this.searchableItems = null;
         }
 
-        this._lastRenderedState = snapshot;
         this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
 
         return {

@@ -1117,19 +1117,14 @@ Hooks.on("canvasReady", () => {
 /**
  * Reactively refresh the MarketShouter widget when a shop or controlled token is created or deleted.
  */
-Hooks.on("createToken", (tokenDoc) => {
-    if (MarketShouterApp.shouldRefreshForTokenLifecycle(tokenDoc)) {
-        const shouter = foundry.applications.instances.get("marketshouter");
-        shouter?.scheduleRefresh();
-    }
-});
-
-Hooks.on("deleteToken", (tokenDoc) => {
-    if (MarketShouterApp.shouldRefreshForTokenLifecycle(tokenDoc)) {
-        const shouter = foundry.applications.instances.get("marketshouter");
-        shouter?.scheduleRefresh();
-    }
-});
+for (const tokenHook of ["createToken", "deleteToken"]) {
+    Hooks.on(tokenHook, (tokenDoc) => {
+        if (MarketShouterApp.shouldRefreshForTokenLifecycle(tokenDoc)) {
+            const shouter = foundry.applications.instances.get("marketshouter");
+            shouter?.scheduleRefresh();
+        }
+    });
+}
 
 /**
  * Reactively refresh the MarketShouter widget when the sidebar is collapsed or expanded.
