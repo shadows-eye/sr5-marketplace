@@ -25,7 +25,6 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this._windowClassObservers = new Map();
         this._positionRafId = null;
         this._readyRafId = null;
-        this._lastAppliedPosition = null;
         this._refreshTimer = null;
         this._refreshForce = false;
         this._lastRenderedStateKey = null;
@@ -548,6 +547,13 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         return null;
     }
 
+    _applyAnchorRectAbove(base, rect) {
+        const bottomGap = window.innerHeight - rect.top + 8;
+        base.bottom = `${Math.round(bottomGap)}px`;
+        base.left = `${Math.round(rect.left)}px`;
+        return base;
+    }
+
     _computePositionStyles(position) {
         const hasOpenWindow = !!document.querySelector(
             "#inGameMarketplace:not(.minimized), #itemBuilder:not(.minimized), .itemBuilder:not(.minimized), .sr5-marketplace:not(.marketshouter-app):not(.minimized)"
@@ -583,10 +589,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             if (shadowsHud && !shadowsHud.classList.contains("hidden")) {
                 const hudRect = shadowsHud.getBoundingClientRect();
                 if (hudRect.height > 0) {
-                    const bottomGap = window.innerHeight - hudRect.top + 8;
-                    base.bottom = `${Math.round(bottomGap)}px`;
-                    base.left = `${Math.round(hudRect.left)}px`;
-                    return base;
+                    return this._applyAnchorRectAbove(base, hudRect);
                 }
             }
 
@@ -594,10 +597,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             if (players && players.style.display !== "none") {
                 const playersRect = players.getBoundingClientRect();
                 if (playersRect.height > 0 && playersRect.top < window.innerHeight) {
-                    const bottomGap = window.innerHeight - playersRect.top + 8;
-                    base.bottom = `${Math.round(bottomGap)}px`;
-                    base.left = `${Math.round(playersRect.left)}px`;
-                    return base;
+                    return this._applyAnchorRectAbove(base, playersRect);
                 }
             }
 
@@ -665,6 +665,17 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
     }
 
     _setupPositionObservers(position) {
+        // Observe any Marketplace / ItemBuilder windows already mounted before MarketShouter rendered
+        const existingWindows = document.querySelectorAll(
+            "#inGameMarketplace, #itemBuilder, .itemBuilder, .sr5-marketplace:not(.marketshouter-app)"
+        );
+        for (const winEl of existingWindows) {
+            const key = winEl.id || winEl.dataset?.appid || "sr5-marketplace-window";
+            if (!this._windowClassObservers.has(key)) {
+                this.observeWindowElement(key, winEl);
+            }
+        }
+
         if (position === "top-right") {
             const sidebar = document.getElementById("sidebar");
             if (sidebar) {
@@ -797,7 +808,6 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         didMutate = this._setStyleIfChanged(container, "bottom", next.bottom) || didMutate;
         didMutate = this._setStyleIfChanged(container, "left", next.left) || didMutate;
 
-        this._lastAppliedPosition = next;
         return didMutate;
     }
 

@@ -179,5 +179,21 @@ test("Slice 5: opening, minimizing, maximizing, and closing Marketplace/ItemBuil
     shouter.updatePosition();
     assert.equal(shouter.element.style.zIndex, "1000");
 
+    // Pre-mounted ItemBuilder window before MarketShouter renders is also observed automatically
+    const builderWin = env.doc.createElement("div");
+    builderWin.id = "itemBuilder";
+    builderWin.className = "itemBuilder";
+    env.doc.body.appendChild(builderWin);
+    const shouter2 = new MarketShouterApp();
+    await shouter2.render(true);
+    env.flushAnimationFrames();
+    assert.equal(shouter2.element.style.zIndex, "25", "Pre-mounted ItemBuilder lowers MarketShouter z-index");
+
+    builderWin.classList.add("minimized");
+    await flushMicrotasks();
+    env.flushAnimationFrames();
+    assert.equal(shouter2.element.style.zIndex, "1000", "Minimizing pre-mounted ItemBuilder restores z-index");
+
+    await shouter2.close();
     await shouter.close();
 });
