@@ -1154,7 +1154,7 @@ export class SR5CreateActorApp extends HandlebarsApplicationMixin(ApplicationV2)
 
         const displayCorp = this.selectedCorp ? this.selectedCorp.toUpperCase() : (lang === "de" ? "KEINE/STANDARD" : "NONE/STANDARD");
 
-        const descriptionHtml = await renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-description.html", {
+        const descriptionHtml = await foundry.applications.handlebars.renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-description.html", {
             tableHeader,
             labelArchetype,
             archetypeLabel,
@@ -1398,7 +1398,7 @@ export class SR5CreateActorApp extends HandlebarsApplicationMixin(ApplicationV2)
 
         const whisperToGM = game.settings.get("sr5-marketplace", "quickBuildWhisperGM");
         if (whisperToGM) {
-            const chatCardHtml = await renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-chat-card.html", {
+            const chatCardHtml = await foundry.applications.handlebars.renderTemplate("modules/sr5-marketplace/templates/apps/createActor/partials/character-chat-card.html", {
                 lang,
                 actor,
                 archetypeLabel,

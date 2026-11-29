@@ -8,6 +8,9 @@ import { inGameMarketplace } from "./inGameMarketplace.mjs";
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) {
+    static REFRESH_DEBOUNCE_MS = 60;
+    static COLLAPSE_DELAY_MS = 280;
+
     constructor(options = {}) {
         super(options);
         this.basketService = new services.BasketService();
@@ -16,8 +19,24 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         this.currentShopActorUuid = null;
         this.searchableItems = null;
         this._sidebarObserver = null;
-        this._bottomLeftObserver = null;
-        this._onWindowResize = () => this.updatePosition();
+        this._bottomLeftResizeObserver = null;
+        this._bottomLeftAttrObserver = null;
+        this._bottomLeftMountObserver = null;
+        this._observedBottomLeftTargets = new Set();
+        this._windowClassObservers = new Map();
+        this._positionRafId = null;
+        this._readyRafId = null;
+        this._refreshTimer = null;
+        this._refreshForce = false;
+        this._lastRenderedStateKey = null;
+        this._lastRenderedSnapshot = null;
+        this._isExpanded = false;
+        this._isHovered = false;
+        this._isFocused = false;
+        this._collapseTimer = null;
+        this._resultsVisible = false;
+        this._preservedSearchState = null;
+        this._onWindowResize = () => this.schedulePositionUpdate();
     }
 
     /** @override */
@@ -61,20 +80,315 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         return null;
     }
 
-    /** @override */
-    async _prepareContext(options) {
+    /**
+     * Checks whether the active scene contains any shop-linked regions.
+     * @returns {boolean}
+     */
+    static hasShopRegionsOnScene() {
+        return Boolean(
+            canvas?.ready
+            && canvas.scene?.regions?.some(r => r.flags?.["sr5-marketplace"]?.shopActorUuid)
+        );
+    }
+
+    /**
+     * Returns true if the token document represents a Marketplace shop/factory actor.
+     * @param {object} tokenDoc
+     * @returns {boolean}
+     */
+    static isShopToken(tokenDoc) {
+        return tokenDoc?.actor?.type === "sr5-marketplace.shop";
+    }
+
+    /**
+     * Returns true if the given token document is currently controlled by this client.
+     * @param {object} tokenDoc
+     * @returns {boolean}
+     */
+    static isControlledToken(tokenDoc) {
+        if (!tokenDoc?.id || !canvas?.tokens?.controlled?.length) return false;
+        return canvas.tokens.controlled.some(t => (t.document || t)?.id === tokenDoc.id);
+    }
+
+    /**
+     * Filters `updateToken` hook events to only position changes that can affect this client's MarketShouter.
+     * @param {object} tokenDoc
+     * @param {object} changes
+     * @returns {boolean}
+     */
+    static shouldRefreshForTokenUpdate(tokenDoc, changes) {
+        if (!changes || !("x" in changes || "y" in changes)) return false;
+        if (!MarketShouterApp.hasShopRegionsOnScene()) return false;
+        return MarketShouterApp.isShopToken(tokenDoc) || MarketShouterApp.isControlledToken(tokenDoc);
+    }
+
+    /**
+     * Filters `createToken` / `deleteToken` hook events to shop tokens or locally controlled tokens.
+     * @param {object} tokenDoc
+     * @returns {boolean}
+     */
+    static shouldRefreshForTokenLifecycle(tokenDoc) {
+        return MarketShouterApp.isShopToken(tokenDoc) || MarketShouterApp.isControlledToken(tokenDoc);
+    }
+
+    /**
+     * Filters `updateUser` hook events to basket flag updates relevant to the current client.
+     * @param {object} user
+     * @param {object} changes
+     * @returns {boolean}
+     */
+    static shouldRefreshForUserUpdate(user, changes) {
+        if (!foundry.utils.hasProperty(changes, "flags.sr5-marketplace.basket")) return false;
+        return Boolean(game.user?.isGM || user?.id === game.user?.id);
+    }
+
+    _computeShowItemBuilder(isGM) {
+        if (isGM) return true;
+        if (canvas?.ready && canvas.tokens?.placeables) {
+            return canvas.tokens.placeables.some(t =>
+                t.actor?.type === "sr5-marketplace.shop"
+                && t.actor?.system?.shop?.isFactory
+            );
+        }
+        return false;
+    }
+
+    _getVisibleCustomButtons() {
+        return Array.from(MarketShouterApp.registeredButtons.values())
+            .filter(btn => typeof btn.visible === "function" ? btn.visible() : (btn.visible !== false))
+            .sort((a, b) => (a.order || 100) - (b.order || 100));
+    }
+
+    _computeVisibleState() {
+        const shopActorUuid = this._detectShopActorUuid();
         let itemCount = 0;
         try {
-            const basket = await this.basketService.getBasket();
-            itemCount = basket?.shoppingCartItems?.length ?? 0;
+            itemCount = this.basketService.getBasketItemCount();
         } catch (e) {
             console.error("Marketplace | Failed to fetch basket item count for MarketShouter:", e);
         }
 
+        const isGM = Boolean(game.user?.isGM);
+        const pendingCount = isGM
+            ? (game.sr5marketplace?.api?.marketplace?.getPendingRequestCount?.() ?? 0)
+            : 0;
+        const showItemBuilder = this._computeShowItemBuilder(isGM);
+        const visibleButtons = this._getVisibleCustomButtons();
+        const customButtons = visibleButtons.map(btn => ({
+            id: btn.id,
+            title: btn.title ?? "",
+            icon: btn.icon ?? "",
+            html: btn.html ?? "",
+            order: btn.order ?? 100
+        }));
+        const positionClass = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+
+        return {
+            shopActorUuid,
+            itemCount,
+            pendingCount,
+            isGM,
+            showItemBuilder,
+            customButtons,
+            positionClass,
+            _rawCustomButtons: visibleButtons
+        };
+    }
+
+    _getStructuralState(snapshot) {
+        return {
+            shopActorUuid: snapshot.shopActorUuid,
+            isGM: snapshot.isGM,
+            showItemBuilder: snapshot.showItemBuilder,
+            customButtons: snapshot.customButtons,
+            positionClass: snapshot.positionClass
+        };
+    }
+
+    _serializeVisibleState(snapshot) {
+        return JSON.stringify({
+            ...this._getStructuralState(snapshot),
+            itemCount: snapshot.itemCount,
+            pendingCount: snapshot.pendingCount
+        });
+    }
+
+    /**
+     * Coalesces rapid reactive triggers and only re-renders when visible MarketShouter state changes.
+     * @param {object} [options={}]
+     * @param {boolean} [options.force=false]
+     * @param {number} [options.delayMs=MarketShouterApp.REFRESH_DEBOUNCE_MS]
+     */
+    scheduleRefresh({ force = false, delayMs = MarketShouterApp.REFRESH_DEBOUNCE_MS } = {}) {
+        if (!this.rendered && !force) return;
+        this._refreshForce = this._refreshForce || force;
+        if (this._refreshTimer) {
+            clearTimeout(this._refreshTimer);
+        }
+        this._refreshTimer = setTimeout(() => {
+            this._flushRefresh();
+        }, delayMs);
+    }
+
+    _shouldStayExpanded() {
+        return Boolean(
+            this._isHovered
+            || this._isFocused
+            || this.searchQuery.length > 0
+            || this._resultsVisible
+        );
+    }
+
+    _cancelCollapseTimer() {
+        if (this._collapseTimer) {
+            clearTimeout(this._collapseTimer);
+            this._collapseTimer = null;
+        }
+    }
+
+    _setExpanded(expanded) {
+        const next = Boolean(expanded);
+        this._isExpanded = next;
+        const container = this.element?.querySelector(".marketshouter-container");
+        if (container && container.classList.contains("is-expanded") !== next) {
+            container.classList.toggle("is-expanded", next);
+        }
+    }
+
+    _scheduleCollapse(delayMs = MarketShouterApp.COLLAPSE_DELAY_MS) {
+        if (this._shouldStayExpanded()) return;
+        this._cancelCollapseTimer();
+        this._collapseTimer = setTimeout(() => {
+            this._collapseTimer = null;
+            if (!this._shouldStayExpanded()) {
+                this._setExpanded(false);
+            }
+        }, delayMs);
+    }
+
+    _expand() {
+        this._cancelCollapseTimer();
+        this._setExpanded(true);
+    }
+
+    _setResultsVisible(resultsPanel, visible) {
+        const next = Boolean(visible);
+        resultsPanel?.classList?.toggle("is-hidden", !next);
+        this._resultsVisible = next;
+    }
+
+    _onPointerEnter() {
+        this._isHovered = true;
+        this._expand();
+    }
+
+    _onPointerLeave() {
+        this._isHovered = false;
+        this._scheduleCollapse();
+    }
+
+    _onFocusIn() {
+        this._isFocused = true;
+        this._expand();
+    }
+
+    _onFocusOut(event, container) {
+        if (event?.relatedTarget && container?.contains(event.relatedTarget)) {
+            return;
+        }
+        this._isFocused = false;
+        this._scheduleCollapse();
+    }
+
+    _canPatchBadgesInPlace(prev, next) {
+        if (!prev || !next || !this.rendered || !this.element) return false;
+        return JSON.stringify(this._getStructuralState(prev)) === JSON.stringify(this._getStructuralState(next));
+    }
+
+    _syncButtonBadge(button, count, extraClass = "") {
+        if (!button) return;
+        let badge = button.querySelector(".marketshouter-badge");
+        if (count > 0) {
+            if (!badge) {
+                badge = document.createElement("span");
+                badge.className = extraClass ? `marketshouter-badge ${extraClass}` : "marketshouter-badge";
+                button.appendChild(badge);
+            }
+            badge.textContent = String(count);
+        } else if (badge) {
+            badge.remove();
+        }
+    }
+
+    _patchBadgesInPlace(snapshot) {
+        const basketBtn = this.element?.querySelector(".marketshouter-basket-btn");
+        this._syncButtonBadge(basketBtn, snapshot.itemCount);
+        if (snapshot.isGM) {
+            const megaBtn = this.element?.querySelector(".marketshouter-megaphone-btn");
+            this._syncButtonBadge(megaBtn, snapshot.pendingCount, "megaphone-badge");
+        }
+        this._lastRenderedSnapshot = snapshot;
+        this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
+    }
+
+    _captureSearchState() {
+        if (!this.element) return null;
+        const searchInput = this.element.querySelector(".marketshouter-search");
+        if (!searchInput) return null;
+        return {
+            value: searchInput.value ?? "",
+            selectionStart: searchInput.selectionStart ?? null,
+            selectionEnd: searchInput.selectionEnd ?? null,
+            focused: document.activeElement === searchInput,
+            resultsVisible: this._resultsVisible,
+            expanded: this._isExpanded
+        };
+    }
+
+    /** @override */
+    _preRender(context, options) {
+        if (super._preRender) super._preRender(context, options);
+        this._preservedSearchState = this._captureSearchState();
+    }
+
+    _flushRefresh() {
+        this._refreshTimer = null;
+        const force = this._refreshForce;
+        this._refreshForce = false;
+        if (!this.rendered && !force) return;
+
+        const snapshot = this._computeVisibleState();
+        const stateKey = this._serializeVisibleState(snapshot);
+        if (!force && stateKey === this._lastRenderedStateKey) {
+            return;
+        }
+        if (!force && this._canPatchBadgesInPlace(this._lastRenderedSnapshot, snapshot)) {
+            this._patchBadgesInPlace(snapshot);
+            return;
+        }
+        this.render({ force });
+    }
+
+    /** @override */
+    async _prepareContext(options) {
+        if (!this._preservedSearchState && this.element) {
+            this._preservedSearchState = this._captureSearchState();
+        }
+
+        const snapshot = this._computeVisibleState();
+        const {
+            itemCount,
+            shopActorUuid,
+            isGM,
+            pendingCount,
+            showItemBuilder,
+            positionClass,
+            _rawCustomButtons: customButtons
+        } = snapshot;
+
         // Detect shop actor context from selected token
         let shopActorImg = null;
         let shopActorName = null;
-        let shopActorUuid = this._detectShopActorUuid();
         if (shopActorUuid) {
             try {
                 const shopActor = await fromUuid(shopActorUuid);
@@ -95,25 +409,14 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             this.searchableItems = null;
         }
 
-        const isGM = game.user.isGM;
-        const pendingCount = isGM ? game.sr5marketplace.api.marketplace.getPendingRequestCount() : 0;
+        this._lastRenderedSnapshot = snapshot;
+        this._lastRenderedStateKey = this._serializeVisibleState(snapshot);
 
-        let showItemBuilder = isGM;
-        if (!isGM && canvas.ready && canvas.tokens) {
-            const hasFactoryOnScene = canvas.tokens.placeables.some(t =>
-                t.actor?.type === "sr5-marketplace.shop" &&
-                t.actor?.system?.shop?.isFactory
-            );
-            if (hasFactoryOnScene) {
-                showItemBuilder = true;
-            }
-        }
-
-        const customButtons = Array.from(MarketShouterApp.registeredButtons.values())
-            .filter(btn => typeof btn.visible === "function" ? btn.visible() : (btn.visible !== false))
-            .sort((a, b) => (a.order || 100) - (b.order || 100));
-
-        const positionClass = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+        const initialPositionStyle = this._buildInitialContainerStyle(
+            this._computePositionStyles(positionClass)
+        );
+        const searchValue = this._preservedSearchState?.value ?? this.searchQuery;
+        const isExpanded = Boolean(this._preservedSearchState?.expanded || this._shouldStayExpanded());
 
         return {
             itemCount,
@@ -123,7 +426,10 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             pendingCount,
             showItemBuilder,
             customButtons,
-            positionClass
+            positionClass,
+            initialPositionStyle,
+            isExpanded,
+            searchQuery: searchValue
         };
     }
 
@@ -140,40 +446,27 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
         if (!container || !searchInput || !resultsPanel) return;
 
-        // Dynamic positioning calculation and observers
-        if (this._sidebarObserver) {
-            this._sidebarObserver.disconnect();
-            this._sidebarObserver = null;
-        }
-        if (this._bottomLeftObserver) {
-            this._bottomLeftObserver.disconnect();
-            this._bottomLeftObserver = null;
-        }
-        window.removeEventListener("resize", this._onWindowResize);
-
+        // Clean up prior observers/frames, apply exact position synchronously, then enable smooth post-mount transitions
+        this._teardownPositionObservers();
         this.updatePosition();
+        this._readyRafId = requestAnimationFrame(() => {
+            this._readyRafId = null;
+            container.classList.add("is-positioned");
+        });
 
         const position = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
-        if (position === "top-right") {
-            const sidebar = document.getElementById("sidebar");
-            if (sidebar) {
-                this._sidebarObserver = new ResizeObserver(() => {
-                    this.updatePosition();
-                });
-                this._sidebarObserver.observe(sidebar);
-            }
-        } else if (position === "bottom-left") {
-            window.addEventListener("resize", this._onWindowResize);
-            this._bottomLeftObserver = new MutationObserver(() => {
-                this.updatePosition();
-            });
-            this._bottomLeftObserver.observe(document.body, {
-                childList: true,
-                subtree: true,
-                attributes: true,
-                attributeFilter: ["class", "style"]
-            });
+        this._setupPositionObservers(position);
+
+        // Re-sync hover state against the newly mounted container so a full render cannot strand _isHovered = true
+        if (this._isHovered) {
+            this._isHovered = typeof container.matches === "function" ? container.matches(":hover") : false;
         }
+
+        // Expand/collapse hysteresis handlers
+        container.addEventListener("pointerenter", () => this._onPointerEnter());
+        container.addEventListener("pointerleave", () => this._onPointerLeave());
+        container.addEventListener("focusin", () => this._onFocusIn());
+        container.addEventListener("focusout", (event) => this._onFocusOut(event, container));
 
         // Add action button listeners
         const buttons = this.element.querySelectorAll(".marketshouter-icon-btn");
@@ -202,11 +495,17 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         searchInput.addEventListener("input", (event) => {
             this.searchQuery = event.target.value.trim().toLowerCase();
             this._handleSearch(resultsPanel, resultsList, resultsCountSpan, clearBtn);
+            if (this.searchQuery.length > 0) {
+                this._expand();
+            } else {
+                this._scheduleCollapse();
+            }
         });
 
         searchInput.addEventListener("focus", () => {
+            this._onFocusIn();
             if (this.searchQuery.length >= 2) {
-                resultsPanel.classList.remove("is-hidden");
+                this._setResultsVisible(resultsPanel, true);
             }
         });
 
@@ -221,13 +520,46 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         // Global Outside click listener to dismiss search dropdown
         const outsideClickListener = (event) => {
             if (!this.element.contains(event.target)) {
-                resultsPanel.classList.add("is-hidden");
+                this._setResultsVisible(resultsPanel, false);
+                if (!this._shouldStayExpanded()) {
+                    this._scheduleCollapse(0);
+                }
             }
         };
 
         document.removeEventListener("click", this._globalClickListener);
         this._globalClickListener = outsideClickListener;
         document.addEventListener("click", this._globalClickListener);
+
+        // Restore preserved search input, focus, selection, and results across structural re-renders
+        const preserved = this._preservedSearchState;
+        this._preservedSearchState = null;
+        if (preserved) {
+            searchInput.value = preserved.value;
+            this.searchQuery = preserved.value.trim().toLowerCase();
+            if (this.searchQuery.length > 0) {
+                clearBtn.classList.remove("is-hidden");
+            }
+            if (preserved.expanded || this._shouldStayExpanded()) {
+                this._setExpanded(true);
+            }
+            if (preserved.resultsVisible && this.searchQuery.length >= 2) {
+                this._handleSearch(resultsPanel, resultsList, resultsCountSpan, clearBtn);
+            }
+            if (preserved.focused) {
+                this._isFocused = true;
+                searchInput.focus({ preventScroll: true });
+                if (preserved.selectionStart !== null && preserved.selectionEnd !== null) {
+                    try {
+                        searchInput.setSelectionRange(preserved.selectionStart, preserved.selectionEnd);
+                    } catch {
+                        // Ignore inputs that do not support selection ranges
+                    }
+                }
+            }
+        } else if (this._shouldStayExpanded()) {
+            this._setExpanded(true);
+        }
     }
 
     /**
@@ -245,7 +577,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
 
         // Must have at least 2 characters to trigger search
         if (this.searchQuery.length < 2) {
-            resultsPanel.classList.add("is-hidden");
+            this._setResultsVisible(resultsPanel, false);
             resultsList.innerHTML = "";
             return;
         }
@@ -311,7 +643,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
             });
         }
 
-        resultsPanel.classList.remove("is-hidden");
+        this._setResultsVisible(resultsPanel, true);
     }
 
     /**
@@ -322,9 +654,7 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         if (!item) return;
 
         // Dismiss dropdown
-        if (resultsPanel) {
-            resultsPanel.classList.add("is-hidden");
-        }
+        this._setResultsVisible(resultsPanel, false);
 
         // Clean search input
         const searchInput = this.element.querySelector(".marketshouter-search");
@@ -413,105 +743,285 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         return null;
     }
 
-    /**
-     * Dynamically calculates and updates the position of the marketshouter capsule bar
-     * to prevent it from covering the Foundry sidebar when open or collapsed.
-     */
-    updatePosition() {
-        if (!this.element) return;
-        const container = this.element.querySelector(".marketshouter-container");
-        if (!container) return;
+    _applyAnchorRectAbove(base, rect) {
+        const bottomGap = window.innerHeight - rect.top + 8;
+        base.bottom = `${Math.round(bottomGap)}px`;
+        base.left = `${Math.round(rect.left)}px`;
+        return base;
+    }
 
-        const position = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+    _computePositionStyles(position) {
         const hasOpenWindow = !!document.querySelector(
             "#inGameMarketplace:not(.minimized), #itemBuilder:not(.minimized), .itemBuilder:not(.minimized), .sr5-marketplace:not(.marketshouter-app):not(.minimized)"
         );
 
-        if (hasOpenWindow) {
-            this.element.style.zIndex = "25";
-            container.style.zIndex = "25";
-        } else {
-            container.style.zIndex = "";
-        }
+        const base = {
+            appZIndex: hasOpenWindow ? "25" : (position === "bottom-left" ? "105" : "1000"),
+            containerZIndex: hasOpenWindow ? "25" : "",
+            top: "",
+            right: "",
+            bottom: "",
+            left: ""
+        };
 
         if (position === "top-right") {
-            if (!hasOpenWindow) this.element.style.zIndex = "1000";
-            container.style.left = "";
-            container.style.bottom = "";
-            container.style.top = "";
             const sidebar = document.getElementById("sidebar");
             if (sidebar) {
                 const sidebarWidth = sidebar.offsetWidth || 0;
-                container.style.right = `${sidebarWidth + 8}px`;
+                base.right = `${sidebarWidth + 8}px`;
             } else {
                 const sidebarCollapsed = ui.sidebar?.collapsed ?? true;
-                if (sidebarCollapsed) {
-                    container.style.right = "40px"; // Default fallback (32px sidebar + 8px gap)
-                } else {
-                    container.style.right = "308px"; // Default fallback (300px sidebar + 8px gap)
-                }
+                base.right = sidebarCollapsed ? "40px" : "308px";
             }
-            return;
+            return base;
         }
 
         if (position === "top-center") {
-            if (!hasOpenWindow) this.element.style.zIndex = "1000";
-            container.style.right = "";
-            container.style.left = "";
-            container.style.bottom = "";
-            container.style.top = "";
-            return;
+            return base;
         }
 
         if (position === "bottom-left") {
-            if (!hasOpenWindow) this.element.style.zIndex = "105";
-            container.style.right = "";
-            container.style.top = "";
-
             const shadowsHud = document.getElementById("shadows-hud-root");
             if (shadowsHud && !shadowsHud.classList.contains("hidden")) {
                 const hudRect = shadowsHud.getBoundingClientRect();
                 if (hudRect.height > 0) {
-                    // Position cleanly 8px above the top of Shadows HUD
-                    const bottomGap = window.innerHeight - hudRect.top + 8;
-                    container.style.bottom = `${Math.round(bottomGap)}px`;
-                    container.style.left = `${Math.round(hudRect.left)}px`;
-                    return;
+                    return this._applyAnchorRectAbove(base, hudRect);
                 }
             }
 
-            // Fallback to native Foundry player list / latency bar
             const players = document.getElementById("players");
             if (players && players.style.display !== "none") {
                 const playersRect = players.getBoundingClientRect();
                 if (playersRect.height > 0 && playersRect.top < window.innerHeight) {
-                    const bottomGap = window.innerHeight - playersRect.top + 8;
-                    container.style.bottom = `${Math.round(bottomGap)}px`;
-                    container.style.left = `${Math.round(playersRect.left)}px`;
-                    return;
+                    return this._applyAnchorRectAbove(base, playersRect);
                 }
             }
 
-            // Default fallback for bottom-left if no element detected
-            container.style.bottom = "55px";
-            container.style.left = "15px";
+            base.bottom = "55px";
+            base.left = "15px";
+        }
+
+        return base;
+    }
+
+    _buildInitialContainerStyle(styles) {
+        const decls = [];
+        if (styles.containerZIndex) decls.push(`z-index: ${styles.containerZIndex}`);
+        if (styles.top) decls.push(`top: ${styles.top}`);
+        if (styles.right) decls.push(`right: ${styles.right}`);
+        if (styles.bottom) decls.push(`bottom: ${styles.bottom}`);
+        if (styles.left) decls.push(`left: ${styles.left}`);
+        return decls.length ? `${decls.join("; ")};` : "";
+    }
+
+    _setStyleIfChanged(el, prop, value) {
+        if (!el) return false;
+        const normalized = value ?? "";
+        if (el.style[prop] === normalized) return false;
+        el.style[prop] = normalized;
+        return true;
+    }
+
+    /**
+     * Coalesces position recalculations to once per animation frame.
+     */
+    schedulePositionUpdate() {
+        if (this._positionRafId != null) return;
+        this._positionRafId = requestAnimationFrame(() => {
+            this._positionRafId = null;
+            this.updatePosition();
+        });
+    }
+
+    _syncBottomLeftTargets() {
+        const nextTargets = [
+            document.getElementById("shadows-hud-root"),
+            document.getElementById("players")
+        ].filter(Boolean);
+
+        // Remove stale targets
+        for (const prev of Array.from(this._observedBottomLeftTargets)) {
+            if (!nextTargets.includes(prev)) {
+                this._bottomLeftResizeObserver?.unobserve(prev);
+                this._observedBottomLeftTargets.delete(prev);
+            }
+        }
+
+        // Observe newly mounted targets (only non-subtree attributes + resize, never MarketShouter itself)
+        for (const target of nextTargets) {
+            if (this._observedBottomLeftTargets.has(target)) continue;
+            this._observedBottomLeftTargets.add(target);
+            this._bottomLeftResizeObserver?.observe(target);
+            this._bottomLeftAttrObserver?.observe(target, {
+                attributes: true,
+                attributeFilter: ["class", "style"],
+                subtree: false
+            });
         }
     }
 
-    /** @override */
-    async close(options = {}) {
-        if (this._globalClickListener) {
-            document.removeEventListener("click", this._globalClickListener);
+    _setupPositionObservers(position) {
+        // Observe any Marketplace / ItemBuilder windows already mounted before MarketShouter rendered
+        const existingWindows = document.querySelectorAll(
+            "#inGameMarketplace, #itemBuilder, .itemBuilder, .sr5-marketplace:not(.marketshouter-app)"
+        );
+        for (const winEl of existingWindows) {
+            const key = winEl.id || winEl.dataset?.appid || "sr5-marketplace-window";
+            if (!this._windowClassObservers.has(key)) {
+                this.observeWindowElement(key, winEl);
+            }
+        }
+
+        if (position === "top-right") {
+            const sidebar = document.getElementById("sidebar");
+            if (sidebar) {
+                this._sidebarObserver = new ResizeObserver(() => {
+                    this.schedulePositionUpdate();
+                });
+                this._sidebarObserver.observe(sidebar);
+            }
+            return;
+        }
+
+        if (position === "bottom-left") {
+            window.addEventListener("resize", this._onWindowResize);
+            this._bottomLeftResizeObserver = new ResizeObserver(() => {
+                this.schedulePositionUpdate();
+            });
+            this._bottomLeftAttrObserver = new MutationObserver((records) => {
+                for (const rec of records) {
+                    if (this.element?.contains(rec.target)) continue;
+                    this.schedulePositionUpdate();
+                    break;
+                }
+            });
+            this._syncBottomLeftTargets();
+
+            this._bottomLeftMountObserver = new MutationObserver((records) => {
+                for (const rec of records) {
+                    if (this.element?.contains(rec.target)) continue;
+                    const nodes = [...(rec.addedNodes || []), ...(rec.removedNodes || [])];
+                    const touchedTarget = nodes.some((node) =>
+                        node?.id === "shadows-hud-root"
+                        || node?.id === "players"
+                        || Boolean(node?.querySelector?.("#shadows-hud-root, #players"))
+                    );
+                    if (touchedTarget) {
+                        this._syncBottomLeftTargets();
+                        this.schedulePositionUpdate();
+                        break;
+                    }
+                }
+            });
+            if (document.body) {
+                this._bottomLeftMountObserver.observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                    attributes: false
+                });
+            }
+        }
+    }
+
+    _teardownPositionObservers() {
+        if (this._positionRafId != null) {
+            cancelAnimationFrame(this._positionRafId);
+            this._positionRafId = null;
+        }
+        if (this._readyRafId != null) {
+            cancelAnimationFrame(this._readyRafId);
+            this._readyRafId = null;
         }
         if (this._sidebarObserver) {
             this._sidebarObserver.disconnect();
             this._sidebarObserver = null;
         }
-        if (this._bottomLeftObserver) {
-            this._bottomLeftObserver.disconnect();
-            this._bottomLeftObserver = null;
+        if (this._bottomLeftResizeObserver) {
+            this._bottomLeftResizeObserver.disconnect();
+            this._bottomLeftResizeObserver = null;
         }
+        if (this._bottomLeftAttrObserver) {
+            this._bottomLeftAttrObserver.disconnect();
+            this._bottomLeftAttrObserver = null;
+        }
+        if (this._bottomLeftMountObserver) {
+            this._bottomLeftMountObserver.disconnect();
+            this._bottomLeftMountObserver = null;
+        }
+        this._observedBottomLeftTargets.clear();
         window.removeEventListener("resize", this._onWindowResize);
+    }
+
+    /**
+     * Observes a Marketplace or ItemBuilder window element's class list for minimize/maximize state changes.
+     * @param {string} appId
+     * @param {HTMLElement} element
+     */
+    observeWindowElement(appId, element) {
+        if (!appId || !element || this.element?.contains(element)) return;
+        this.unobserveWindowElement(appId);
+        const observer = new MutationObserver(() => {
+            this.schedulePositionUpdate();
+        });
+        observer.observe(element, {
+            attributes: true,
+            attributeFilter: ["class"],
+            subtree: false
+        });
+        this._windowClassObservers.set(appId, observer);
+    }
+
+    /**
+     * Stops observing a tracked application window element.
+     * @param {string} appId
+     */
+    unobserveWindowElement(appId) {
+        const existing = this._windowClassObservers.get(appId);
+        if (existing) {
+            existing.disconnect();
+            this._windowClassObservers.delete(appId);
+        }
+    }
+
+    /**
+     * Dynamically calculates and updates the position of the marketshouter capsule bar
+     * idempotently (skipping style mutations when computed layout and z-index are unchanged).
+     * @returns {boolean} True if any DOM style property changed.
+     */
+    updatePosition() {
+        if (!this.element) return false;
+        const container = this.element.querySelector(".marketshouter-container");
+        if (!container) return false;
+
+        const position = game.settings.get("sr5-marketplace", "marketshouterPosition") || "top-right";
+        const next = this._computePositionStyles(position);
+
+        let didMutate = false;
+        didMutate = this._setStyleIfChanged(this.element, "zIndex", next.appZIndex) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "zIndex", next.containerZIndex) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "top", next.top) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "right", next.right) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "bottom", next.bottom) || didMutate;
+        didMutate = this._setStyleIfChanged(container, "left", next.left) || didMutate;
+
+        return didMutate;
+    }
+
+    /** @override */
+    async close(options = {}) {
+        this._cancelCollapseTimer();
+        if (this._refreshTimer) {
+            clearTimeout(this._refreshTimer);
+            this._refreshTimer = null;
+        }
+        this._refreshForce = false;
+        if (this._globalClickListener) {
+            document.removeEventListener("click", this._globalClickListener);
+        }
+        this._teardownPositionObservers();
+        for (const appId of Array.from(this._windowClassObservers.keys())) {
+            this.unobserveWindowElement(appId);
+        }
         return super.close(options);
     }
 
@@ -529,17 +1039,19 @@ export class MarketShouterApp extends HandlebarsApplicationMixin(ApplicationV2) 
         console.log(`SR5 Marketplace | Registered MarketShouter button: ${id}`);
         const app = foundry.applications.instances.get("marketshouter");
         if (app && app.rendered) {
-            app.render(true);
+            app.scheduleRefresh({ force: true });
         }
     }
 
     /**
      * Renders or re-renders the current MarketShouter application instance.
+     * @param {object} [options={}]
+     * @param {boolean} [options.force=false]
      */
-    static renderApp() {
+    static renderApp({ force = false } = {}) {
         const app = foundry.applications.instances.get("marketshouter");
         if (app && app.rendered) {
-            app.render(true);
+            app.scheduleRefresh({ force });
         }
     }
 

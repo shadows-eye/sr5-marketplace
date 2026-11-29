@@ -11,6 +11,7 @@ import { registerItemDataBatch } from "./itemData.spec.mjs";
 import { registerSettingsBatch } from "./settings.spec.mjs";
 import { registerSystemDataMapperBatch } from "./systemDataMapper.spec.mjs";
 import { registerThemeBatch } from "./theme.spec.mjs";
+import { registerMarketShouterBatch } from "./marketshouter.spec.mjs";
 
 /**
  * Registers all SR5 Marketplace Quench test batches.
@@ -29,6 +30,7 @@ export function registerMarketplaceQuenchBatches(quench) {
     registerItemDataBatch(quench);
     registerSettingsBatch(quench);
     registerThemeBatch(quench);
+    registerMarketShouterBatch(quench);
 
     console.info("SR5 Marketplace | Successfully registered all Quench test batches.");
 }
