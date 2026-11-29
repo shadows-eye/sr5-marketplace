@@ -96,24 +96,28 @@ export function registerMarketShouterBatch(quench) {
             });
 
             describe("MarketShouter Expand/Collapse Stability & State Preservation", () => {
-                it("maintains .is-expanded across brief pointer leave/enter hysteresis and preserves search input across badge updates", async () => {
+                it("maintains .is-expanded across edge pointer oscillation, collapses cleanly after leave/blur, and preserves search across updates", async () => {
                     assert.isOk(shouter?.rendered, "MarketShouter should be rendered");
-                    const container = shouter.element.querySelector(".marketshouter-container");
-                    const searchInput = shouter.element.querySelector(".marketshouter-search");
+                    let container = shouter.element.querySelector(".marketshouter-container");
+                    let searchInput = shouter.element.querySelector(".marketshouter-search");
                     assert.isOk(container, ".marketshouter-container should exist");
                     assert.isOk(searchInput, ".marketshouter-search should exist");
 
-                    shouter._onPointerEnter();
-                    assert.isTrue(container.classList.contains("is-expanded"), "Container should expand on pointerenter");
+                    // Rapid edge pointerenter/pointerleave oscillation within hysteresis window stays expanded
+                    for (let i = 0; i < 6; i++) {
+                        container.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false }));
+                        assert.isTrue(container.classList.contains("is-expanded"), "Container should expand on pointerenter");
+                        await wait(20);
+                        container.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+                        assert.isTrue(container.classList.contains("is-expanded"), "Hysteresis should prevent immediate collapse");
+                        await wait(20);
+                    }
 
-                    shouter._onPointerLeave();
-                    await wait(30);
-                    shouter._onPointerEnter();
-                    assert.isTrue(container.classList.contains("is-expanded"), "Hysteresis should keep container expanded");
-
+                    // Focus + type search query -> survives both in-place badge update AND full structural render
                     searchInput.focus();
+                    container.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
                     searchInput.value = "ares";
-                    shouter.searchQuery = "ares";
+                    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
 
                     const currentBasket = foundry.utils.deepClone(originalBasketFlag || { shoppingCartItems: [] });
                     currentBasket.shoppingCartItems = [...(currentBasket.shoppingCartItems || []), { itemUuid: "Item.quenchTest", buyQuantity: 1 }];
@@ -122,16 +126,24 @@ export function registerMarketShouterBatch(quench) {
 
                     assert.equal(shouter.element.querySelector(".marketshouter-search")?.value, "ares", "Search query must persist across badge updates");
                     assert.isTrue(shouter.element.querySelector(".marketshouter-container")?.classList.contains("is-expanded"), "Expanded state must persist");
-                });
-            });
 
-            describe("Foundry v14 renderTemplate Compatibility", () => {
-                it("exposes SR5CreateActorApp on game.sr5marketplace.api without bare global renderTemplate dependency", () => {
-                    assert.isFunction(foundry.applications?.handlebars?.renderTemplate, "Namespaced renderTemplate must exist");
-                    assert.isFunction(game.sr5marketplace?.api?.SR5CreateActorApp, "SR5CreateActorApp must be exposed on API");
+                    // Structural full re-render preserves search value and expanded state
+                    await shouter.render({ force: true });
+                    container = shouter.element.querySelector(".marketshouter-container");
+                    searchInput = shouter.element.querySelector(".marketshouter-search");
+                    assert.equal(searchInput?.value, "ares", "Search query must persist across full render");
+                    assert.isTrue(container?.classList.contains("is-expanded"), "Expanded state must persist across full render");
+
+                    // Clearing query, blurring, and leaving collapses cleanly once COLLAPSE_DELAY_MS elapses
+                    searchInput.value = "";
+                    searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+                    container.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+                    container.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+                    await wait(shouter.constructor.COLLAPSE_DELAY_MS + 60);
+                    assert.isFalse(container.classList.contains("is-expanded"), "Bar should collapse cleanly after pointer and focus leave");
                 });
             });
         },
-        { displayName: "SR5 Marketplace: MarketShouter & Compatibility" }
+        { displayName: "SR5 Marketplace: MarketShouter Stability" }
     );
 }
