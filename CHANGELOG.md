@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [14.007.0] - 2026-12-11
+
+A stability update ensuring seamless compendium compatibility and reliable catalog loading across all your Shadowrun 5e modules! ✨
+
+### 🎲 What's New & Fixed
+- **Reliable Compendium Compatibility**: Fixed an issue that could prevent the Marketplace from opening or loading items when used alongside companion modules that sync or migrate compendium packs.
+- **Weapon Modification Browsing**: Migrated weapon modifications now load cleanly into the Marketplace catalog and Item Builder without interrupting other modules' compendium data.
+- **Resilient Catalog Recovery**: If a temporary loading hiccup ever occurs while building the item catalog, the Marketplace now recovers cleanly on the next open instead of staying stuck.
+
+Update directly in Foundry VTT via the **Add-on Modules** tab!
+More info & modules at **https://shadowplays.de/module/sr5-marketplace** 🎲⚡
+
+---
+
 ## [14.006.3] - 2026-11-29
 
 A smooth stability and performance update keeping your multiplayer sessions lag-free and the quick-search bar rock solid! ✨
