@@ -78,7 +78,7 @@ export default class ItemDataServices {
         if (this._globalItemsCache) return this._globalItemsCache;
         if (this._indexPromise) return this._indexPromise;
 
-        this._indexPromise = (async () => {
+        const buildPromise = (async () => {
             let allItems = [];
 
             const allowWorldItems = MarketplaceSettingsService.isWorldItemsAllowed();
@@ -124,12 +124,19 @@ export default class ItemDataServices {
                 const index = itemIndexes[i] || [];
                 for (const entry of index) {
                     if (!systemDataModel.isIgnoredItemType(entry.type) && !entry.name.includes('#[CF_tempEntity]')) {
-                        entry.uuid = entry.uuid || `Compendium.${pack.collection}.${entry._id}`;
+                        // Clone index entry before mutating: pack.index is shared across modules and
+                        // entry.system may reference Foundry's sealed document._source.system object.
+                        const clonedEntry = { ...entry };
+                        clonedEntry.uuid = clonedEntry.uuid || `Compendium.${pack.collection}.${clonedEntry._id}`;
                         // Normalize mount_point from mod_weapon if present
-                        if (entry.system?.mod_weapon?.mount_point) {
-                            entry.system.mount_point = entry.system.mod_weapon.mount_point;
+                        if (clonedEntry.system?.mod_weapon?.mount_point) {
+                            const clonedSystem = typeof clonedEntry.system.toObject === "function"
+                                ? clonedEntry.system.toObject(false)
+                                : { ...clonedEntry.system };
+                            clonedSystem.mount_point = clonedEntry.system.mod_weapon.mount_point;
+                            clonedEntry.system = clonedSystem;
                         }
-                        allItems.push(entry);
+                        allItems.push(clonedEntry);
                     }
                 }
             }
@@ -155,15 +162,16 @@ export default class ItemDataServices {
                 const index = actorIndexes[i] || [];
                 for (const entry of index) {
                     if (entry.type === "vehicle") {
-                        entry.uuid = entry.uuid || `Compendium.${pack.collection}.${entry._id}`;
-                        allItems.push(entry);
+                        const clonedEntry = { ...entry };
+                        clonedEntry.uuid = clonedEntry.uuid || `Compendium.${pack.collection}.${clonedEntry._id}`;
+                        allItems.push(clonedEntry);
                     }
                 }
             }
 
             // Pre-calculate and cache the category objects in a single pass
             this._globalItemsCache = allItems;
-            
+
             const categorizedAll = this._categorizeItems(allItems);
             this._categorizedAll = this._transformToAllItems(categorizedAll, allItems);
 
@@ -173,11 +181,17 @@ export default class ItemDataServices {
             const modItems = allItems.filter(item => item.type === "modification");
             this._categorizedMods = this._transformToModifications(categorizedAll, modItems);
 
-            this._indexPromise = null;
             return allItems;
         })();
 
-        return this._indexPromise;
+        this._indexPromise = buildPromise;
+        try {
+            return await buildPromise;
+        } finally {
+            if (this._indexPromise === buildPromise) {
+                this._indexPromise = null;
+            }
+        }
     }
 
     /**
